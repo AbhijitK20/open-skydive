@@ -25,7 +25,14 @@ import { canvasGoal, canvasGoalMet, paletteNames } from '../src/canvas-state.mjs
 import { Session, defaults } from '../src/session.mjs'
 import { StalePlan } from '../src/planning-turn.mjs'
 import { snapshot, snapshotWithMeta, visualEvidence, compareEvidence, inspectTarget, isTargetStable, selectionPanels, revalidateAction, targetPadding } from './capture.mjs'
-import { captureAxPreview, captureDesktopSample, createAxCollector, observeDesktopFrame } from './ax.mjs'
+import {
+  canUseAxCollector,
+  captureAxPreview,
+  captureDesktopSample,
+  createAxCollector,
+  createLocalAxAccess,
+  observeDesktopFrame,
+} from './ax.mjs'
 import { VisualStream } from './visual-stream.mjs'
 import { watchPlanning } from './planning-watch.mjs'
 import { VoiceFlow, awaitingReplacement, literalClicks } from './voice-flow.mjs'
@@ -207,12 +214,64 @@ function timing(stage, start) {
   else if (typeof stage === 'string' && stage.startsWith('invalidated')) console.warn('[skydive]', stage, ms + 'ms')
 }
 
+function axDisplayMeta(display) {
+  if (!display) return null
+  const origin =
+    display.bounds && typeof screen?.dipToScreenPoint === 'function'
+      ? screen.dipToScreenPoint({ x: display.bounds.x, y: display.bounds.y })
+      : null
+  return {
+    id: display.id,
+    bounds: display.bounds ? { ...display.bounds } : null,
+    scaleFactor: display.scaleFactor ?? 1,
+    ...(origin && Number.isFinite(origin.x) && Number.isFinite(origin.y)
+      ? { physicalOrigin: { x: Math.round(origin.x), y: Math.round(origin.y) } }
+      : {}),
+  }
+}
+
+function axDisplaysMeta() {
+  if (typeof screen?.getAllDisplays !== 'function') return null
+  return screen.getAllDisplays().map(axDisplayMeta).filter(Boolean)
+}
+
+function axSessionType() {
+  if (process.platform !== 'linux') return null
+  return isWaylandSession(process.env) ? 'wayland' : 'x11'
+}
+
+function resolveAxPid(id) {
+  return control?.driver?.focusPid?.(id) ?? null
+}
+
+function closeAxCollector() {
+  localAx.clear()
+  if (axCollector) {
+    void axCollector.close()
+    axCollector = null
+  }
+}
+
 function getAxCollector() {
-  if (!control || !session.config.axTree || !supportsAxTree()) return null
+  if (!control || !canUseAxCollector(session.config)) return null
   control.assertUnlocked()
   if (!axCollector) axCollector = createAxCollector()
   return axCollector
 }
+
+const localAx = createLocalAxAccess({
+  getConfig: () => session.config,
+  hasControl: () => Boolean(control),
+  assertAuthorized: () => control?.assertDisplay(),
+  getFocusToken: () => focusToken(),
+  resolvePid: resolveAxPid,
+  getArea: () => control?.area ?? null,
+  getPanels: () => (win && !win.isDestroyed() ? [win.getBounds()] : []),
+  getDisplay: () => axDisplayMeta(control?.display),
+  getDisplays: axDisplaysMeta,
+  getCollector: getAxCollector,
+  sessionType: axSessionType,
+})
 
 // Only a digest crosses the observation boundary. Never cache a previous frame as new evidence.
 const digest = (value) => createHash('sha256').update(value).digest('hex')
@@ -262,9 +321,13 @@ async function observeFrame(task, signal, compact) {
           return meta
         },
         focusToken,
+        resolvePid: resolveAxPid,
+        platform: process.platform,
+        sessionType: axSessionType(),
         getPanelBounds: () => win.getBounds(),
         getArea: () => control.area,
-        getDisplay: () => control.display,
+        getDisplay: () => axDisplayMeta(control.display),
+        getDisplays: axDisplaysMeta,
         assertDisplay: () => control.assertDisplay(),
         getAxCollector,
       })
@@ -376,7 +439,15 @@ function prepareSpeech(turn) {
       // its own frame and AX bindings, even if the spoken label is unchanged.
       if (settings.axTree) {
         const collector = getAxCollector()
-        if (collector) return captureAxPreview(control, collector, focusToken(), signal)
+        if (collector) {
+          return captureAxPreview(control, collector, focusToken(), signal, {
+            platform: process.platform,
+            resolvePid: resolveAxPid,
+            display: axDisplayMeta(control.display),
+            displays: axDisplaysMeta(),
+            sessionType: axSessionType(),
+          })
+        }
         return
       }
       if (settings.prelocate && intent && !intent.desired) {
@@ -668,7 +739,18 @@ const host = {
     if (!control || !session.config.axTree || !supportsAxTree() || !axCollector) {
       return Promise.resolve({ ok: false, reason: 'ax_unavailable' })
     }
-    return axCollector.hitTest({ ...request, excludePid: process.pid }, signal)
+    const st = axSessionType()
+    const displays = axDisplaysMeta()
+    return axCollector.hitTest(
+      {
+        ...request,
+        display: axDisplayMeta(control.display),
+        ...(Array.isArray(displays) ? { displays } : {}),
+        ...(st ? { sessionType: st } : {}),
+        excludePid: process.pid,
+      },
+      signal,
+    )
   },
   async recheck(before, a, signal, compact) {
     mark({ name: 'clearPreview' })
@@ -1547,10 +1629,7 @@ function dispose({ keepSpeech = false } = {}) {
   if (!keepSpeech) speech.close()
   session.forget()
   closeCodexRuntime()
-  if (axCollector) {
-    void axCollector.close()
-    axCollector = null
-  }
+  closeAxCollector()
   control?.close()
   control = null
   if (overlay && !overlay.isDestroyed()) overlay.destroy()
@@ -1822,7 +1901,8 @@ async function configure(options, notify = true) {
       if (!trayController?.isHidden()) bridge?.resumeDesktop?.()
     } else if (wasDesktop) makeStudio()
     session.config = effectiveSettings
-    if (effectiveSettings.axTree) getAxCollector()?.warmup()
+    if (effectiveSettings.localAx || effectiveSettings.axTree) getAxCollector()?.warmup()
+    else closeAxCollector()
   } catch (e) {
     portal?.close()
     if (pending?.signal.aborted && pendingPortal !== pending) throw Error('已取消 Wayland Portal 授权')
@@ -1974,7 +2054,13 @@ function capabilities() {
     axTree: {
       supported: axSupported,
       disabledByEnv: process.env.SKYDIVE_AX_TREE === '0',
-      trusted: axSupported ? Boolean(systemPreferences.isTrustedAccessibilityClient?.(false)) : false,
+      platform: process.platform,
+      trusted: axSupported
+        ? process.platform === 'darwin'
+          ? Boolean(systemPreferences.isTrustedAccessibilityClient?.(false))
+          : null
+        : false,
+      wayland: process.platform === 'linux' ? isWaylandSession(process.env) : false,
     },
   }
 }
@@ -2207,6 +2293,15 @@ function register() {
         case 'configure':
           await configure(data)
           break
+        case 'localAxSnapshot':
+          return await localAx.snapshot(data && typeof data === 'object' ? data : {})
+        case 'localAxHitTest':
+          return await localAx.hitTest(data && typeof data === 'object' ? data : {})
+        case 'localAxState':
+          return localAx.getCached()
+        case 'localAxClear':
+          localAx.clear()
+          return true
         case 'submit':
           if (typeof data === 'string') {
             supersedeSpeech()

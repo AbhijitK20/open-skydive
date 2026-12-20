@@ -868,6 +868,7 @@ input[type='checkbox'] {
 #updateNote,
 #liveNote,
 #incrementalNote,
+#localAxNote,
 #axNote,
 #ttsNote {
   font-size: 12px;
@@ -875,10 +876,12 @@ input[type='checkbox'] {
   color: var(--muted);
   line-height: 1.6;
 }
+#localAxBox,
 #axBox {
   border-bottom: 1px solid #e9edf3;
   padding-bottom: 8px;
 }
+#localAxBox .setting,
 #axBox .setting {
   border-bottom: 0;
 }
