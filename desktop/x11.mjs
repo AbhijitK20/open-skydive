@@ -250,7 +250,25 @@ function windowReader(koffi, display, root) {
     return windows
   }
 
-  return { focusName, focusPid, windowRect, windowStack, ancestorXids }
+  function windowAt({ x, y }, id) {
+    // Descend through window-manager frames to the focused client. XCB's
+    // translate_coordinates reply identifies the top mapped child at the point.
+    if (!connection || x < -32768 || x > 32767 || y < -32768 || y > 32767) return null
+    let parent = root
+    while (parent) {
+      const pos = translateReply(connection, translate(connection, root, parent, x, y), null)
+      if (!pos) return null
+      try {
+        if (!koffi.decode(pos, 1, 'uint8_t')) return null
+        parent = koffi.decode(pos, 8, 'uint32_t')
+        if (parent === id) return id
+      } finally {
+        koffi.free(pos)
+      }
+    }
+    return null
+  }
+  return { focusName, focusPid, windowRect, windowAt, windowStack, ancestorXids }
 }
 
 function rectNearX11(a, b, tol = 64) {
@@ -477,6 +495,7 @@ function x11Api() {
     focusPid: (id) => windows().focusPid(id),
     windowRect: (id) => windows().windowRect(id),
     windowStack: () => windows().windowStack(),
+    windowAt: (pos, id) => windows().windowAt(pos, id),
     activate(id) {
       setFocus(connection, id, 2, 0)
       flush()
@@ -508,6 +527,105 @@ function x11Api() {
 
 function keyDown(bits, code) {
   return Boolean(code && bits[code >> 3] & (1 << (code & 7)))
+}
+
+// Lightweight read-only X11 keymap reader for Global PTT release detection.
+// Caches libX11 FFI bindings once and opens/closes only Display * per hold.
+// Never loads libX11 on non-X11 or Wayland sessions.
+let x11KeyBindings
+function loadX11KeyBindings() {
+  if (
+    process.platform !== 'linux' ||
+    !process.env.DISPLAY ||
+    process.env.XDG_SESSION_TYPE === 'wayland' ||
+    Boolean(process.env.WAYLAND_DISPLAY)
+  ) {
+    throw Error('全局按键物理状态检测需要 Linux X11 会话')
+  }
+  if (!x11KeyBindings) {
+    const koffi = createRequire(import.meta.url)('koffi')
+    const x = koffi.load('libX11.so.6')
+    x11KeyBindings = {
+      open: x.func('void *XOpenDisplay(const char *)'),
+      close: x.func('int XCloseDisplay(void *)'),
+      symbol: x.func('unsigned long XStringToKeysym(const char *)'),
+      code: x.func('unsigned char XKeysymToKeycode(void *, unsigned long)'),
+      keymap: x.func('int XQueryKeymap(void *, void *)'),
+    }
+  }
+  return x11KeyBindings
+}
+
+function x11KeyStateApi() {
+  const { open, close, symbol, code, keymap } = loadX11KeyBindings()
+  const connection = open(null)
+  if (!connection) throw Error('无法连接 X11 显示器')
+  const bits = Buffer.alloc(32)
+  let closed = false
+  return {
+    scanCode: (name) => {
+      if (closed) throw Error('X11 key state reader closed')
+      const sym = symbol(name)
+      return sym ? code(connection, sym) : 0
+    },
+    keymap: () => {
+      if (closed) throw Error('X11 key state reader closed')
+      keymap(connection, bits)
+      return bits
+    },
+    close() {
+      if (closed) return
+      closed = true
+      close(connection)
+    },
+  }
+}
+
+export function createX11KeyStateReader(api) {
+  let bound = api ?? null
+  let closed = false
+  const cache = new Map()
+  const ensure = () => {
+    if (closed) throw Error('X11 key state reader closed')
+    if (!bound) bound = x11KeyStateApi()
+    return bound
+  }
+  const resolveCode = (keysym) => {
+    if (!cache.has(keysym)) cache.set(keysym, Number(ensure().scanCode(keysym)) || 0)
+    return cache.get(keysym)
+  }
+  return {
+    checkChord(descriptor) {
+      if (!descriptor || typeof descriptor.keysym !== 'string') {
+        throw Error('Invalid X11 shortcut descriptor')
+      }
+      const bits = ensure().keymap()
+      if (!bits || bits.length < 32) throw Error('Invalid X11 keymap buffer')
+      const escCode = resolveCode(descriptor.escapeKeysym ?? 'Escape')
+      if (keyDown(bits, escCode)) {
+        return { held: false, escaped: true, locked: false }
+      }
+      const primaryCode = resolveCode(descriptor.keysym)
+      if (!primaryCode || !keyDown(bits, primaryCode)) {
+        return { held: false, escaped: false, locked: false }
+      }
+      const mods = Array.isArray(descriptor.modifiers) ? descriptor.modifiers : []
+      for (const mod of mods) {
+        if (!Array.isArray(mod.keysyms) || !mod.keysyms.some((sym) => keyDown(bits, resolveCode(sym)))) {
+          return { held: false, escaped: false, locked: false }
+        }
+      }
+      return { held: true, escaped: false, locked: false }
+    },
+    close() {
+      if (closed) return
+      closed = true
+      cache.clear()
+      try {
+        bound?.close?.()
+      } catch {}
+    },
+  }
 }
 
 // All X coordinates here are physical pixels on the X11 root window.
@@ -582,6 +700,7 @@ export function openX11({ clipboard, screen }, display, api = x11Api()) {
 
   return {
     foreground,
+    trialWindowAt: (pos, id) => closed ? null : api.windowAt(toPhysical(pos), id),
     focusName: (id) => !closed && validWindow(id) && api.focusName?.(id),
     focusPid: (id) => (!closed && validWindow(id) ? (api.focusPid?.(id) ?? null) : null),
     activate(id) {
