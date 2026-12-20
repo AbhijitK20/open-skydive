@@ -1904,7 +1904,10 @@ async function configure(options, notify = true) {
         timing,
         overlay: mark,
         locate: host.locate,
-        focus: (id) => session.observeFocus(id),
+        focus: (id) => {
+          localAx.observeFocus(id)
+          session.observeFocus(id)
+        },
         escape: () => {
           if (!selecting) {
             stopLive('escape')

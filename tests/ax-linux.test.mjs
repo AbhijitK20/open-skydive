@@ -6,7 +6,8 @@ import koffi from 'koffi'
 import { createAxContext, modelAction } from '../src/actions.mjs'
 import { requestText, systemInstructions, uiControlsFor } from '../desktop/vision.mjs'
 import { runAxWorker } from '../desktop/ax-worker.mjs'
-import { computeX11Occluders } from '../desktop/x11.mjs'
+import { computeX11Occluders, createX11WindowStackReader } from '../desktop/x11.mjs'
+import { captureDesktopSample } from '../desktop/ax.mjs'
 import {
   LINUX_ROLE,
   createLinuxAxReader,
@@ -1337,6 +1338,93 @@ test('X11 top-level window stacking occludes covered controls in snapshot and hi
   assert.equal(snapChanged.reason, 'occlusion_changed')
   assert.equal(api.activeRefs, 0)
   assert.equal(api.doubleReleases, 0)
+})
+
+test('X11 uses root stacking even with a managed list and rejects truncated stacks', () => {
+  // The WM knows only the client. The root also contains an unmanaged popup above it.
+  let rootChildren = [10, 20]
+  const symbols = {
+    XOpenDisplay: () => 1,
+    XDefaultRootWindow: () => 1,
+    XGetXCBConnection: () => 1,
+    XCloseDisplay() {},
+    xcb_query_tree: (_, id) => id === 1 ? rootChildren : [],
+    xcb_query_tree_children_length: (ids) => ids.length,
+    xcb_query_tree_children: (ids) => ids,
+    xcb_intern_atom: (_, _only, _size, name) => ({ 8: { _NET_CLIENT_LIST_STACKING: 1, _NET_WM_PID: 2 }[name] || 0 }),
+    xcb_get_property: (_, _del, id, atom) => atom === 1 ? [10] : id === 10 ? [5000] : [],
+    xcb_get_property_value_length: (values) => values.length * 4,
+    xcb_get_property_value: (values) => values,
+    xcb_get_window_attributes: () => ({ 26: 2 }),
+    xcb_get_geometry: (_, id) => ({ 16: id === 10 ? [800, 600] : [200, 100] }),
+    xcb_translate_coordinates: (_, id) => ({ 1: 1, 12: id === 10 ? [0, 0] : [50, 50] }),
+  }
+  const reader = createX11WindowStackReader({
+    load: () => ({
+      func(decl) {
+        const name = decl.match(/(\w+)\(/)?.[1] ?? decl
+        return name.endsWith('_reply') ? (_, reply) => reply : symbols[name]
+      },
+    }),
+    struct: () => ({}),
+    free() {},
+    decode: (data, offset, count) => Array.isArray(data) ? data.slice(0, count) : data[offset],
+  }, { DISPLAY: ':1' })
+  const stack = reader.onScreenWindows()
+  assert.deepEqual(stack.map((w) => w.id), [20, 10])
+  const result = computeX11Occluders(stack, { pid: 5000, xid: 10, rect: stack[1].rect })
+  assert.deepEqual(result.occluders, [{ x: 50, y: 50, width: 200, height: 100 }])
+  rootChildren = Array.from({ length: 513 }, (_, i) => i + 10)
+  assert.equal(reader.onScreenWindows(), null)
+  reader.close()
+})
+
+test('Wayland guide does not pair an earlier screenshot with controls discovered in a new window', async () => {
+  const config = { desktop: true, axTree: true, guide: true, mode: 'vision', modelSlot: 'primary', brain: 'single' }
+  const area = { x: 0, y: 0, width: 800, height: 600 }
+  const panel = { x: 680, y: 0, width: 120, height: 40 }
+  const rawRect = { x: 60, y: 85, width: 80, height: 30 }
+  let active = 'A'
+  const sample = await captureDesktopSample({
+    task: { config },
+    provider: { textOnly: false },
+    signal: new AbortController().signal,
+    platform: 'linux',
+    sessionType: 'wayland',
+    focusToken: () => null,
+    getArea: () => area,
+    getDisplay: () => ({ bounds: area }),
+    getPanelBounds: () => panel,
+    assertDisplay() {},
+    captureWithMeta: async () => {
+      const frame = active
+      active = 'B'
+      return { frame, area, rawPanels: [panel], maskRects: [] }
+    },
+    getAxCollector: () => ({
+      async snapshot(req) {
+        assert.equal(req.allowActiveDiscovery, true)
+        return {
+          ok: true,
+          observation: {
+            observationId: 'obs-b',
+            windowId: active,
+            readOnly: true,
+            occlusionVerified: false,
+            candidates: [{ id: 'c1', role: 'button', name: 'Window B', x: 100, y: 100 }],
+            bindings: { c1: { id: 'c1', windowId: active, rawRect } },
+            protectedRects: [{ rawRect, focused: true }],
+          },
+        }
+      },
+    }),
+  })
+  assert.equal(sample.frame, 'A')
+  const ctx = createAxContext(sample.observation)
+  assert.equal(ctx.hitsProtected({ x: 100, y: 100 }), true)
+  assert.equal(ctx.sensitiveFocused, true)
+  assert.equal(uiControlsFor({ config, axContext: ctx }), null)
+  assert.equal(ctx.lookup('c1'), null)
 })
 
 test('Wayland session honestly restricts AT-SPI to read-only observation while preserving password protectedRects', () => {

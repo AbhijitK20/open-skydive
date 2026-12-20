@@ -237,6 +237,10 @@ function displayPhysicalBox(d) {
 // supporting negative origins and mixed-DPI multi-monitor setups.
 export function physicalRectToDip(physRect, { display = null, displays = null } = {}) {
   if (!validRect(physRect)) return null
+  // Keep all layers in the capture display's coordinate space, even for
+  // windows centered on another monitor with a different scale.
+  const selected = display && displayPhysicalBox(display)
+  if (selected) return projectWindowBounds(physRect, selected.display, selected.origin)
   const list = Array.isArray(displays) ? displays.map(displayPhysicalBox).filter(Boolean) : []
   if (list.length > 0) {
     const center = { x: physRect.x + physRect.width / 2, y: physRect.y + physRect.height / 2 }
@@ -244,12 +248,9 @@ export function physicalRectToDip(physRect, { display = null, displays = null } 
       list.find((m) => pointInRect(center, m.physBounds)) ??
       list.find((m) => pointInRect({ x: physRect.x, y: physRect.y }, m.physBounds)) ??
       list.find((m) => rectsIntersect(physRect, m.physBounds)) ??
-      (display ? displayPhysicalBox(display) : null) ??
       list[0]
     return projectWindowBounds(physRect, hit.display, hit.origin)
   }
-  const single = display ? displayPhysicalBox(display) : null
-  if (single) return projectWindowBounds(physRect, single.display, single.origin)
   return { ...physRect }
 }
 
@@ -258,15 +259,8 @@ export function physicalRectToDip(physRect, { display = null, displays = null } 
 export function dipPointToPhysical(dipPoint, { display = null, displays = null } = {}) {
   if (!dipPoint || !Number.isFinite(dipPoint.x) || !Number.isFinite(dipPoint.y)) return null
   const list = Array.isArray(displays) ? displays.map(displayPhysicalBox).filter(Boolean) : []
-  let target = null
-  if (list.length > 0) {
-    target =
-      list.find((m) => pointInRect(dipPoint, m.display.bounds)) ??
-      (display ? displayPhysicalBox(display) : null) ??
-      list[0]
-  } else if (display) {
-    target = displayPhysicalBox(display)
-  }
+  const target = (display && displayPhysicalBox(display)) ??
+    list.find((m) => pointInRect(dipPoint, m.display.bounds)) ?? list[0]
   if (!target) return { x: Math.round(dipPoint.x), y: Math.round(dipPoint.y) }
   const { bounds, scaleFactor } = target.display
   return {
@@ -1358,21 +1352,20 @@ export function winAxApi(koffiRef = null) {
           const bottom = rectBuf.readInt32LE(12)
           if (right > left && bottom > top) rect = { x: left, y: top, width: right - left, height: bottom - top }
         }
-        const className = getBstrSlot(elem, 30)
-        const ariaRole = getBstrSlot(elem, 45)
-        const localizedControlType = getBstrSlot(elem, 22)
+        // Protect fields whose password status the provider cannot confirm.
+        const isPassword = pwdRes.hr < 0 || pwdRes.value !== 0
         return {
           controlType: ct.value,
           processId: pidRes.hr >= 0 ? pidRes.value : 0,
-          isPassword: pwdRes.hr >= 0 && pwdRes.value !== 0,
-          hasKeyboardFocus: focusRes.hr >= 0 && focusRes.value !== 0,
+          isPassword,
+          hasKeyboardFocus: focusRes.hr < 0 ? isPassword : focusRes.value !== 0,
           isEnabled: enabledRes.hr >= 0 ? enabledRes.value !== 0 : true,
           isOffscreen: offscreenRes.hr >= 0 && offscreenRes.value !== 0,
           nativeWindowHandle: hwndHr >= 0 && hwndOut[0] ? String(hwndOut[0]) : null,
           rect,
-          className,
-          ariaRole,
-          localizedControlType,
+          className: isPassword ? '' : getBstrSlot(elem, 30),
+          ariaRole: isPassword ? '' : getBstrSlot(elem, 45),
+          localizedControlType: isPassword ? '' : getBstrSlot(elem, 22),
         }
       } catch {
         return null

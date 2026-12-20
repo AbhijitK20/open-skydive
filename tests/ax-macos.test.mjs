@@ -1724,6 +1724,66 @@ test('localAx is strictly isolated from model sharing, works without a vision mo
   assert.equal(api.activeRefs, 0)
 })
 
+test('local AX rejects stale reads, stale bindings and late hit tests after scope changes', async () => {
+  let focus = process.pid + 1
+  let locked = false
+  const area = { x: 0, y: 0, width: 900, height: 600 }
+  const panel = { x: 700, y: 10, width: 100, height: 40 }
+  const binding = { id: 'c1', pid: focus, rawRect: { x: 10, y: 20, width: 60, height: 30 } }
+  const result = { ok: true, observation: { candidates: [{ id: 'c1', name: 'Open' }], bindings: { c1: binding } } }
+  const read = Promise.withResolvers()
+  const hit = Promise.withResolvers()
+  const access = createLocalAxAccess({
+    getConfig: () => ({ desktop: true, localAx: true }),
+    hasControl: () => true,
+    assertAuthorized() {
+      if (locked) throw Error('locked')
+    },
+    getFocusToken: () => focus,
+    getArea: () => area,
+    getPanels: () => [panel],
+    getCollector: () => ({ snapshot: () => read.promise, hitTest: () => hit.promise }),
+    runtime: { platform: 'darwin', env: {} },
+  })
+  const pending = access.snapshot()
+  access.clear()
+  read.resolve(result)
+  assert.equal((await pending).reason, 'scope_changed')
+  assert.equal(access.getCached(), null)
+
+  const second = access.snapshot()
+  access.observeFocus(focus)
+  assert.equal((await second).ok, true)
+  assert.equal(access.getCached().numbered.length, 1)
+  const checking = access.hitTest({ number: 1 })
+  locked = true
+  hit.resolve({ ok: true, matched: true })
+  assert.equal((await checking).reason, 'scope_changed')
+  assert.equal(access.getCached(), null)
+  locked = false
+  assert.equal((await access.hitTest({ binding })).ok, false)
+
+  for (const change of [
+    () => { focus++ },
+    () => { panel.x++ },
+    () => { area.width-- },
+    () => { locked = true },
+  ]) {
+    assert.equal((await access.snapshot()).ok, true)
+    change()
+    assert.equal(access.getCached(), null)
+  }
+  locked = false
+  const switching = access.snapshot()
+  access.observeFocus(focus + 1)
+  access.observeFocus(focus)
+  assert.equal((await switching).reason, 'scope_changed')
+  const closing = access.snapshot()
+  access.close()
+  assert.equal((await closing).ok, false)
+  assert.equal(access.getCached(), null)
+})
+
 test('resolveAxFocusTarget normalizes focus tokens across darwin, win32, linux X11, and Wayland', () => {
   assert.deepEqual(resolveAxFocusTarget(4242, { platform: 'darwin', excludePid: 1 }), { pid: 4242 })
   assert.equal(resolveAxFocusTarget(1, { platform: 'darwin', excludePid: 1 }), null)

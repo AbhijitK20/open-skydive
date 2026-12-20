@@ -279,18 +279,16 @@ export function axDisclosure(caps, { modelName, endpoint, area, dual = false } =
   const backend = axPlatformName(caps)
   const wayland = Boolean(caps?.axTree?.wayland || caps?.linuxSession?.wayland)
   const target = [modelName, endpoint].filter(Boolean).join(' · ') || endpoint || 'model'
+  if (wayland) {
+    return en
+      ? `On Wayland, only screenshots of ${area} are sent to ${target}. Control names stay local because the active window cannot be matched to a screenshot. Password regions remain protected.`
+      : `Wayland 无法确认控件与截图属于同一窗口，因此仅向 ${target} 发送${area}的截图。控件名称保留在本机，密码区域仍受保护。`
+  }
   const parts = [
     en
       ? `Using ${backend}, in addition to screenshots, sends visible control names, parent context, roles, states and geometry in ${area} to ${target}. Speech fragments are matched locally. Each continuous step uses a fresh screen and control snapshot instead of numbered landmarks. AX clicks require a target lock, screen recheck and live hit-test.`
       : `通过 ${backend}，除截图外，还会向 ${target} 发送${area}内可见控件的名称、父级上下文、角色、状态与几何位置。语音片段先在本机匹配。连续语音的每一步都重新获取画面和控件信息，不复用提前定位的编号。AX 点击须通过控件锁定、画面复核与实时命中检查。`,
   ]
-  if (wayland) {
-    parts.push(
-      en
-        ? 'On Wayland, top-level occlusion cannot be verified, so shared controls are read-only observation and never auto-click targets.'
-        : 'Wayland 会话无法核验跨顶层窗口遮挡，控件仅作只读观察，不作为自动点击目标。',
-    )
-  }
   if (caps?.axTree?.trusted === false) {
     parts.push(
       en

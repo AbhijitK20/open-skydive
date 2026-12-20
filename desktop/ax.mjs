@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { Worker } from 'node:worker_threads'
 import { isAxClick } from '../src/actions.mjs'
 import { compareEvidence } from './capture.mjs'
@@ -192,21 +193,45 @@ export function createLocalAxAccess({
   excludePid = process.pid,
 } = {}) {
   let cached = null
+  let activeScope = null
 
   const isAuthorized = () => Boolean(hasControl?.() && isLocalAxEnabled(getConfig?.(), runtime))
   const currentSessionType = () => (typeof sessionType === 'function' ? sessionType() : sessionType)
 
   function clear() {
+    activeScope = null
     cached = null
   }
 
   function close() {
-    cached = null
+    clear()
     onClose?.()
   }
 
+  function scopeIsCurrent(scope) {
+    try {
+      assertAuthorized()
+      return (
+        isAuthorized() &&
+        scope.focus === getFocusToken?.() &&
+        scope.sessionType === currentSessionType() &&
+        sameRect(scope.area, getArea?.()) &&
+        sameRectList(scope.panels, getPanels?.() ?? []) &&
+        sameRectList(scope.maskRects, getMaskRects?.() ?? []) &&
+        isDeepStrictEqual(scope.display, getDisplay?.() ?? null)
+      )
+    } catch {
+      return false
+    }
+  }
+
+  function currentEntry() {
+    if (cached && !scopeIsCurrent(cached.scope)) clear()
+    return cached
+  }
+
   function getCached() {
-    if (!isAuthorized() || !cached) return null
+    if (!currentEntry()) return null
     return {
       observation: cached.observation,
       numbered: cached.numbered,
@@ -270,6 +295,16 @@ export function createLocalAxAccess({
       }
     }
 
+    clear()
+    const scope = {
+      focus: startFocus,
+      sessionType: st,
+      area: startArea,
+      panels: startPanels,
+      maskRects,
+      display: structuredClone(getDisplay?.() ?? null),
+    }
+    activeScope = scope
     const displays = getDisplays?.() ?? null
     const res = await collector.snapshot(
       {
@@ -277,7 +312,7 @@ export function createLocalAxAccess({
         area: startArea,
         panels: startPanels,
         maskRects,
-        display: getDisplay?.() ?? null,
+        display: scope.display,
         ...(Array.isArray(displays) ? { displays } : {}),
         ...(st ? { sessionType: st } : {}),
         excludePid,
@@ -285,43 +320,9 @@ export function createLocalAxAccess({
       },
       signal,
     )
-    if (signal?.aborted) {
-      return { ok: false, reason: 'aborted', hint: localAxFallbackHint('aborted', { platform, wayland }), stats: res?.stats ?? { elapsedMs: 0 } }
-    }
-    if (!isAuthorized()) {
-      clear()
-      return {
-        ok: false,
-        reason: 'local_ax_disabled',
-        hint: localAxFallbackHint('local_ax_disabled', { platform, wayland }),
-        stats: res?.stats ?? { elapsedMs: 0 },
-      }
-    }
-    try {
-      assertAuthorized()
-    } catch {
-      clear()
-      return {
-        ok: false,
-        reason: 'scope_changed',
-        hint: localAxFallbackHint('scope_changed', { platform, wayland }),
-        stats: res?.stats ?? { elapsedMs: 0 },
-      }
-    }
-    const afterArea = getArea?.()
-    const afterPanels = getPanels?.() ?? []
-    if (
-      getFocusToken?.() !== startFocus ||
-      !sameRect(afterArea, startArea) ||
-      !sameRectList(afterPanels, startPanels)
-    ) {
-      clear()
-      return {
-        ok: false,
-        reason: 'scope_changed',
-        hint: localAxFallbackHint('scope_changed', { platform, wayland }),
-        stats: res?.stats ?? { elapsedMs: 0 },
-      }
+    if (signal?.aborted || scope !== activeScope || !scopeIsCurrent(scope)) {
+      const reason = signal?.aborted ? 'aborted' : !isAuthorized() ? 'local_ax_disabled' : 'scope_changed'
+      return { ok: false, reason, hint: localAxFallbackHint(reason, { platform, wayland }), stats: res?.stats }
     }
     if (!res?.ok || !res.observation) {
       clear()
@@ -334,11 +335,13 @@ export function createLocalAxAccess({
       }
     }
     const numbered = numberAxCandidates(res.observation)
-    cached = {
-      observation: res.observation,
-      numbered,
-      capturedAt: res.observation.capturedAt ?? performance.now(),
-      scope: { area: startArea, panels: startPanels },
+    if (!target.allowActiveDiscovery) {
+      cached = {
+        observation: res.observation,
+        numbered,
+        capturedAt: res.observation.capturedAt ?? performance.now(),
+        scope,
+      }
     }
     return {
       ok: true,
@@ -365,28 +368,21 @@ export function createLocalAxAccess({
     if (signal?.aborted) {
       return { ok: false, reason: 'aborted', hint: localAxFallbackHint('aborted', { platform, wayland }), stats: { elapsedMs: 0 } }
     }
-    try {
-      assertAuthorized()
-    } catch {
-      clear()
+    const entry = currentEntry()
+    if (wayland || entry?.observation.readOnly === true) {
       return {
         ok: false,
-        reason: 'unauthorized_scope',
-        hint: localAxFallbackHint('unauthorized_scope', { platform, wayland }),
-        stats: { elapsedMs: 0 },
+        reason: 'wayland_occlusion_unverified',
+        readOnly: true,
+        hint: localAxFallbackHint('wayland_occlusion_unverified', { platform, wayland }),
       }
     }
-
-    let binding = options.binding ?? null
-    if (!binding && cached?.observation) {
-      if (Number.isInteger(options.number) && options.number >= 1) {
-        const item = cached.numbered[options.number - 1]
-        if (item) binding = cached.observation.bindings?.[item.id] ?? null
-      } else if (typeof options.id === 'string' && options.id) {
-        binding = cached.observation.bindings?.[options.id] ?? null
-      }
-    }
-    if (!binding) {
+    const id = options.binding?.id ?? (Number.isInteger(options.number)
+      ? entry?.numbered[options.number - 1]?.id
+      : options.id)
+    const bindings = entry?.observation.bindings
+    const binding = bindings && Object.hasOwn(bindings, id) ? bindings[id] : null
+    if (!binding || (options.binding && !isDeepStrictEqual(binding, options.binding))) {
       return {
         ok: false,
         reason: 'invalid_binding',
@@ -394,16 +390,7 @@ export function createLocalAxAccess({
         stats: { elapsedMs: 0 },
       }
     }
-    if (cached?.observation?.readOnly === true || wayland) {
-      return {
-        ok: false,
-        reason: 'wayland_occlusion_unverified',
-        readOnly: true,
-        hint: localAxFallbackHint('wayland_occlusion_unverified', { platform, wayland: true }),
-        stats: { elapsedMs: 0 },
-      }
-    }
-    if (cached?.observation?.sensitiveBoundaryUnknown === true) {
+    if (entry.observation.sensitiveBoundaryUnknown === true) {
       return {
         ok: false,
         reason: 'sensitive_boundary_unknown',
@@ -422,8 +409,8 @@ export function createLocalAxAccess({
         : null)
     if (
       point &&
-      Array.isArray(cached?.observation?.protectedRects) &&
-      cached.observation.protectedRects.some((p) => pointInRawRect(point, p?.rawRect))
+      Array.isArray(entry.observation.protectedRects) &&
+      entry.observation.protectedRects.some((p) => pointInRawRect(point, p?.rawRect))
     ) {
       return {
         ok: false,
@@ -442,10 +429,7 @@ export function createLocalAxAccess({
         stats: { elapsedMs: 0 },
       }
     }
-    const rawArea = getArea?.()
-    const area = rawArea ? { ...rawArea } : null
-    const panels = (getPanels?.() ?? []).map((p) => ({ ...p }))
-    const maskRects = (getMaskRects?.() ?? []).map((r) => ({ ...r }))
+    const { area, panels, maskRects, display } = entry.scope
     const displays = getDisplays?.() ?? null
     const res = await collector.hitTest(
       {
@@ -454,7 +438,7 @@ export function createLocalAxAccess({
         area,
         panels,
         maskRects,
-        display: getDisplay?.() ?? null,
+        display,
         ...(Array.isArray(displays) ? { displays } : {}),
         ...(st ? { sessionType: st } : {}),
         excludePid,
@@ -462,14 +446,9 @@ export function createLocalAxAccess({
       },
       signal,
     )
-    if (!isAuthorized()) {
-      clear()
-      return {
-        ok: false,
-        reason: 'local_ax_disabled',
-        hint: localAxFallbackHint('local_ax_disabled', { platform, wayland }),
-        stats: res?.stats ?? { elapsedMs: 0 },
-      }
+    if (signal?.aborted || entry !== currentEntry()) {
+      const reason = signal?.aborted ? 'aborted' : !isAuthorized() ? 'local_ax_disabled' : 'scope_changed'
+      return { ok: false, reason, hint: localAxFallbackHint(reason, { platform, wayland }), stats: res?.stats }
     }
     if (!res?.ok || !res.matched) {
       const reason = res?.reason || 'target_mismatch'
@@ -487,6 +466,9 @@ export function createLocalAxAccess({
 
   return {
     isAuthorized,
+    observeFocus(id) {
+      if (activeScope && activeScope.focus !== id) clear()
+    },
     snapshot,
     hitTest,
     getCached,
@@ -586,7 +568,16 @@ export async function captureDesktopSample({
   if (invalidScope() || !axRes?.ok || !axRes.observation) {
     return { frame: cap.frame, observation: null }
   }
-  return { frame: cap.frame, observation: axRes.observation }
+  const observation = axRes.observation
+  // Active discovery cannot bind a Wayland window to the earlier screenshot.
+  // Keep only local safeguards if identity or stacking could not be verified.
+  if (target.allowActiveDiscovery || observation.occlusionVerified === false) {
+    return {
+      frame: cap.frame,
+      observation: { ...observation, readOnly: true, candidates: [], bindings: {} },
+    }
+  }
+  return { frame: cap.frame, observation }
 }
 
 // Shared post-click evidence + frame-bound AX registration used by desktop/main.mjs

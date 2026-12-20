@@ -98,9 +98,11 @@ function windowReader(koffi, display, root) {
   function childrenOf(id, limit = 32) {
     if (!connection || !id) return []
     const rep = queryTreeReply(connection, queryTree(connection, id), null)
-    if (!rep) return []
+    if (!rep) return id === root ? null : []
     try {
       const n = queryTreeChildrenLength(rep)
+      // Root children are bottom-to-top. Truncation would discard the top layer.
+      if (id === root && n > limit) return null
       if (n <= 0) return []
       return Array.from(koffi.decode(queryTreeChildren(rep), 'uint32_t', Math.min(n, limit)))
     } finally {
@@ -204,7 +206,7 @@ function windowReader(koffi, display, root) {
   function isViewable(id) {
     if (!connection) return false
     const rep = attrsReply(connection, attrs(connection, id), null)
-    if (!rep) return false
+    if (!rep) return null
     try {
       // xcb_get_window_attributes_reply_t: map_state is uint8 at offset 26 (2 = VIEWABLE).
       return koffi.decode(rep, 26, 'uint8_t') === 2
@@ -216,36 +218,29 @@ function windowReader(koffi, display, root) {
   // Returns visible top-level windows in top-to-bottom Z-order.
   function windowStack() {
     if (!connection) return null
-    const WINDOW = 33
+    // Managed client lists omit override-redirect popups. The root tree
+    // includes both those windows and the WM frames around managed clients.
+    const ids = childrenOf(root, 512)
+    if (!ids) return null
     const ATOM = 4
-    const stackingAtom = atom('_NET_CLIENT_LIST_STACKING')
     const stateAtom = atom('_NET_WM_STATE')
     const hiddenAtom = atom('_NET_WM_STATE_HIDDEN')
     const typeAtom = atom('_NET_WM_WINDOW_TYPE')
     const desktopAtom = atom('_NET_WM_WINDOW_TYPE_DESKTOP')
-    let ids = stackingAtom ? readUint32List(root, stackingAtom, WINDOW, 512) : []
-    const fromQueryTree = ids.length === 0
-    if (fromQueryTree) {
-      ids = childrenOf(root, 512)
-    }
-    // Both _NET_CLIENT_LIST_STACKING and xcb_query_tree return bottom-to-top.
     const windows = []
     for (let i = ids.length - 1; i >= 0; i--) {
       const id = ids[i]
-      if (!id || !isViewable(id)) continue
+      const visible = isViewable(id)
+      if (visible == null) return null
+      if (!visible) continue
       const states = stateAtom ? readUint32List(id, stateAtom, ATOM, 32) : []
       if (hiddenAtom && states.includes(hiddenAtom)) continue
       const types = typeAtom ? readUint32List(id, typeAtom, ATOM, 16) : []
       if (desktopAtom && types.includes(desktopAtom)) continue
       const rect = windowRect(id)
-      if (!rect || !(rect.width > 0 && rect.height > 0)) continue
-      if (fromQueryTree) {
-        const { pid, clientIds } = frameClientInfo(id)
-        windows.push({ id, pid, rect, visible: true, ...(clientIds.length ? { clientIds } : {}) })
-      } else {
-        const pid = ownPid(id) ?? focusPid(id) ?? 0
-        windows.push({ id, pid, rect, visible: true })
-      }
+      if (!rect) return null
+      const { pid, clientIds } = frameClientInfo(id)
+      windows.push({ id, pid, rect, visible: true, ...(clientIds.length ? { clientIds } : {}) })
     }
     return windows
   }

@@ -460,6 +460,76 @@ test('multi-monitor mixed-DPI physical pixel <-> DIP coordinate conversion works
   assert.equal(api.activeRefs, 0)
 })
 
+test('a window spanning displays shields controls even when its center is on another monitor', () => {
+  const displays = [
+    { bounds: { x: 0, y: 0, width: 1000, height: 800 }, scaleFactor: 2, physicalOrigin: { x: 0, y: 0 } },
+    { bounds: { x: 1000, y: 0, width: 1500, height: 1600 }, scaleFactor: 1, physicalOrigin: { x: 2000, y: 0 } },
+  ]
+  const display = displays[1]
+  const target = { hwnd: '1001', pid: 5000, rect: { x: 2000, y: 0, width: 1100, height: 1100 } }
+  const popup = { hwnd: '1002', pid: 5001, rect: { x: 1800, y: 500, width: 300, height: 300 } }
+  const api = makeFakeWinApi({
+    windows: [target],
+    nodes: new Map([
+      ['win1', { controlType: WIN_CONTROL_TYPE.WINDOW, hwnd: target.hwnd, rect: target.rect, children: ['save'] }],
+      ['save', { controlType: WIN_CONTROL_TYPE.BUTTON, parent: 'win1', name: 'Save',
+        rect: { x: 2050, y: 610, width: 40, height: 40 } }],
+    ]),
+  })
+  const reader = createWindowsAxReader(api)
+  const scope = { area: display.bounds, display, displays }
+  const snap = reader.snapshot({ pid: target.pid, ...scope })
+  assert.equal(snap.observation.candidates.length, 1)
+  const binding = snap.observation.bindings.c1
+  api.windows.unshift(popup)
+  const covered = reader.snapshot({ pid: target.pid, ...scope })
+  assert.equal(covered.stats.skippedOccluded, 1)
+  assert.deepEqual(covered.observation.candidates, [])
+  const hit = reader.hitTest({ binding, point: { x: 1070, y: 630 }, ...scope })
+  assert.equal(hit.reason, 'occluded_by_window')
+  assert.equal(api.activeRefs, 0)
+})
+
+test('a failed UIA IsPassword read protects the field without querying its name', () => {
+  // Exercise the HRESULT conversion in the actual COM adapter.
+  const fns = {
+    CoInitializeEx: () => 0,
+    CoCreateInstance: (...args) => { args.at(-1)[0] = 'uia'; return 0 },
+    CoUninitialize() {},
+  }
+  const native = winAxApi({
+    load: () => ({ func: (decl) => fns[decl.match(/(\w+)\(/)[1]] }),
+    struct: () => ({}),
+    proto: () => ({}),
+    decode(ptr, type, count) {
+      if (count) return Array.from({ length: count }, (_, slot) => slot)
+      if (type === 'void *') return ptr
+      return (_self, out) => {
+        if (ptr === 2) return 0
+        if (ptr === 35) return -2147024891 // E_ACCESSDENIED
+        if (ptr === 43) [40, 44, 260, 80].forEach((v, i) => out.writeInt32LE(v, i * 4))
+        else out[0] = ({ 14: 'walker', 20: 5000, 21: WIN_CONTROL_TYPE.EDIT, 26: 1, 28: 1 })[ptr] ?? 0
+        return 0
+      }
+    },
+  })
+  const api = makeFakeWinApi({
+    windows: [{ hwnd: '1001', pid: 5000, rect: AREA }],
+    nodes: new Map([
+      ['win1', { controlType: WIN_CONTROL_TYPE.WINDOW, hwnd: '1001', rect: AREA, children: ['field'] }],
+      ['field', { parent: 'win1', name: 'Private field' }],
+    ]),
+  })
+  const info = api.getElementInfo
+  api.getElementInfo = (ref) => ref.id === 'field' ? native.getElementInfo(ref) : info(ref)
+  const snap = createWindowsAxReader(api).snapshot({ pid: 5000, area: AREA })
+  native.close()
+  assert.equal(snap.observation.sensitiveFocused, true)
+  assert.equal(snap.observation.protectedRects.length, 1)
+  assert.deepEqual(snap.observation.candidates, [])
+  assert.equal(api.calls.some(([op, id]) => op === 'getName' && id === 'field'), false)
+})
+
 test('unknown sensitive control bounds block blind targeting and cover the window in protectedRects', () => {
   const SECRET = 'UNKNOWN_RECT_PASSWORD_999'
   const nodes = new Map([
