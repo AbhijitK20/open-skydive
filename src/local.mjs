@@ -9,32 +9,41 @@ const themes = [
 ]
 
 const shortcuts = [
-  [/^(?:new tab|open a new tab|(?:新建(?:一个)?|打开(?:一个)?新)标签页)$/i, 'primary+t'],
-  [/^(?:(?:go to (?:the )?)?next tab|(?:切换到)?下一个标签页)$/i, 'primary+tab'],
-  [/^(?:(?:go to (?:the )?)?previous tab|(?:切换到)?上一个标签页)$/i, 'primary+shift+tab'],
+  [
+    /^(?:new tab|open a new tab|(?:新建(?:一个)?|打开(?:一个)?新)标签页|নতুন ট্যাব(?: খুলুন)?|नया टैब(?: खोलें| खोलो)?)$/i,
+    'primary+t',
+  ],
+  [/^(?:(?:go to (?:the )?)?next tab|(?:切换到)?下一个标签页|পরের ট্যাব|अगला टैब)$/i, 'primary+tab'],
+  [/^(?:(?:go to (?:the )?)?previous tab|(?:切换到)?上一个标签页|আগের ট্যাব|पिछला टैब)$/i, 'primary+shift+tab'],
   [/^(?:reopen (?:closed )?tab|恢复标签页)$/i, 'primary+shift+t'],
   [/^(?:bold(?: the selection)?|加粗)$/i, 'primary+b'],
   [/^(?:italic|斜体)$/i, 'primary+i'],
   [/^(?:underline|下划线)$/i, 'primary+u'],
-  [/^(?:select all|全选)$/i, 'primary+a'],
-  [/^(?:undo|撤销)$/i, 'primary+z'],
-  [/^(?:redo|重做)$/i, 'primary+shift+z'],
+  [/^(?:select all|全选|সব (?:নির্বাচন|সিলেক্ট) করুন|(?:सब|सभी) (?:चुनें|सेलेक्ट करें))$/i, 'primary+a'],
+  [/^(?:undo|撤销|আন্ডু|পূর্বাবস্থায় ফেরান|अनडू|अंडू|पूर्ववत करें)$/i, 'primary+z'],
+  [/^(?:redo|重做|রিডু|रीडू)$/i, 'primary+shift+z'],
   [
-    /^(?:find(?: on (?:this |the )?page)?|search (?:this |the )?page|查找|(?:在)?(?:本页|网页|页面)内?查找)$/i,
+    /^(?:find(?: on (?:this |the )?page)?|search (?:this |the )?page|查找|(?:在)?(?:本页|网页|页面)内?查找|(?:পৃষ্ঠায়|পেজে) খুঁজুন|(?:पेज|पृष्ठ) में खोजें)$/i,
     'primary+f',
   ],
-  [/^(?:scroll to (?:the )?top|(?:回到|滚到|滚动到)(?:页面)?顶部)$/i, 'home'],
-  [/^(?:scroll to (?:the )?bottom|(?:滚到|滚动到)(?:页面)?底部)$/i, 'end'],
-  [/^(?:page up|上一页|向上翻页)$/i, 'pageup'],
-  [/^(?:page down|下一页|向下翻页)$/i, 'pagedown'],
+  [
+    /^(?:scroll to (?:the )?top|(?:回到|滚到|滚动到)(?:页面)?顶部|সবার উপরে যান|শীর্ষে যান|सबसे ऊपर जाए[ंँ]|शीर्ष पर जाए[ंँ])$/i,
+    'home',
+  ],
+  [
+    /^(?:scroll to (?:the )?bottom|(?:滚到|滚动到)(?:页面)?底部|সবার ন[িী]চে যান|सबसे नीचे जाए[ंँ])$/i,
+    'end',
+  ],
+  [/^(?:page up|上一页|向上翻页|আগের পাতা|পূর্ববর্তী পাতা|পেজ আপ|पिछला (?:पेज|पृष्ठ)|पेज अप)$/i, 'pageup'],
+  [/^(?:page down|下一页|向下翻页|পরের পাতা|পরবর্তী পাতা|পেজ ডাউন|अगला (?:पेज|पृष्ठ)|पेज डाउन)$/i, 'pagedown'],
 ]
 // Only strip known request forms. Match the entire remaining command so
 // trailing conditions, changes of mind and multi-step requests cannot match.
 export function shortcut(text) {
-  const raw = text.trim()
+  const raw = text.normalize('NFC').trim()
   if (
     /[?？]$/.test(raw) &&
-    !/^(?:(?:could|can|would) you |please |能不能|可以|能否|请|麻烦|帮我)|(?:please|好吗|可以吗)[?？]$/i.test(
+    !/^(?:(?:could|can|would) you |please |能不能|可以|能否|请|麻烦|帮我|দয়া করে |অনুগ্রহ করে |कृपया )|(?:please|好吗|可以吗)[?？]$/i.test(
       raw,
     )
   )
@@ -42,23 +51,42 @@ export function shortcut(text) {
   const s = raw
     .replace(/^(?:could|can|would) you (?:please )?|^please[ ,]+/i, '')
     .replace(/^(?:能不能|可以|能否)?(?:请|麻烦你?)?(?:帮我)?\s*/, '')
-    .replace(/(?:,? please|好吗|可以吗|一下)?[。.!！?？]?$/i, '')
+    .replace(/^(?:দয়া করে|অনুগ্রহ করে|कृपया)\s+/u, '')
+    .replace(/(?:,? please|好吗|可以吗|一下)?[。.!！?？।॥]?$/i, '')
     .trim()
   const key = shortcuts.find(([pattern]) => pattern.test(s))
   if (key) return { name: 'key', key: key[1] }
-  if (/^(?:清除标注|清空标注|clear marks)$/i.test(s)) return { name: 'clear' }
+  if (
+    /^(?:清除标注|清空标注|clear marks|(?:সব )?(?:চিহ্ন|দাগ|মার্ক) মুছ(?:ুন|ে ফেলুন)|(?:निशान|मार्क) (?:हटाए[ंँ]|मिटाए[ंँ]|सा\u092B\u093C? करें))$/iu.test(
+      s,
+    )
+  )
+    return { name: 'clear' }
   const dir =
     /^(?:scroll (?:the page )?(up|down|left|right)|(?:把页面)?[向往]([上下左右])滚动?)(?:\s*(?:(-?\d+)(?:\s*(?:px|pixels?|像素))?|(一点点?|一小段|a (?:little|bit))))?$/i.exec(
       s,
     )
-  if (!dir) return null
-  const distance = Number(dir[3] ?? (dir[4] ? 200 : 380))
-  if (distance < 0) throw Error('滚动距离不能为负数')
-  const axis = dir[1] ?? dir[2]
-  if (/^(left|right|左|右)$/i.test(axis)) {
-    return { name: 'scroll', dx: /^(left|左)$/i.test(axis) ? -distance : distance }
+  if (dir) {
+    const distance = Number(dir[3] ?? (dir[4] ? 200 : 380))
+    if (distance < 0) throw Error('滚动距离不能为负数')
+    const axis = dir[1] ?? dir[2]
+    if (/^(left|right|左|右)$/i.test(axis)) {
+      return { name: 'scroll', dx: /^(left|左)$/i.test(axis) ? -distance : distance }
+    }
+    return { name: 'scroll', dy: /^(up|上)$/i.test(axis) ? -distance : distance }
   }
-  return { name: 'scroll', dy: /^(up|上)$/i.test(axis) ? -distance : distance }
+  const bnHiDir =
+    /^(?:(?:পেজ|পৃষ্ঠা|पेज|पृष्ठ)\s+)?(নিচে|নীচে|উপরে|ওপরে|বামে|বাঁয়ে|ডানে|ডানদিকে|नीचे|ऊपर|बाएं|बाएँ|दाएं|दाएँ)\s+(?:(?:স্ক্র[োও]?ল|स्क्र[ॉो]ल)\s*(?:করুন|করো|करें|करो|कीजिए)?|যান|जाए[ंँ]|जाओ)(?:\s+(-?\d+)(?:\s*(?:px|pixels?))?)?$/iu.exec(
+      s,
+    )
+  if (!bnHiDir) return null
+  const distance = Number(bnHiDir[2] ?? 380)
+  if (distance < 0) throw Error('滚动距离不能为负数')
+  const axis = bnHiDir[1]
+  if (/^(?:বামে|বাঁয়ে|ডানে|ডানদিকে|बाएं|बाएँ|दाएं|दाएँ)$/u.test(axis)) {
+    return { name: 'scroll', dx: /^(?:বামে|বাঁয়ে|बाएं|बाएँ)$/u.test(axis) ? -distance : distance }
+  }
+  return { name: 'scroll', dy: /^(?:উপরে|ওপরে|ऊपर)$/u.test(axis) ? -distance : distance }
 }
 
 function unquoted(text) {
@@ -66,8 +94,8 @@ function unquoted(text) {
 }
 
 export function withdrawn(text) {
-  return /(?:算了|等等|先别|不要|别点|别动|别滚|取消|停一下|先停|\b(?:never ?mind|do not|don['’]t|cancel|hold on|stop|actually no)\b)/i.test(
-    unquoted(text),
+  return /(?:算了|等等|先别|不要|别点|别动|别滚|取消|停一下|先停|থামুন|থামো|বাতিল(?: করুন)?|অপেক্ষা করুন|रुकें|रुको|रुकिए|रद्द करें|कैंसल करें|मत कर(?:ें|ो)|\b(?:never ?mind|do not|don['’]t|cancel|hold on|stop|actually no)\b)/iu.test(
+    unquoted(text.normalize('NFC')),
   )
 }
 
@@ -89,7 +117,7 @@ function annotationColor(text) {
 function single(text, anchors, voice) {
   // ASR can add a final period to a key or label. Keep ellipses, quoted
   // labels and the original text used by dictation intact.
-  const raw = text.trim().replace(/[。！!]+$/, '')
+  const raw = text.normalize('NFC').trim().replace(/[。！!।॥]+$/u, '')
   const s = voice ? raw.replace(/(?<!\.)\.$/, '') : raw
   const fast = shortcut(s)
   if (fast) return [fast]

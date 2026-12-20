@@ -61,6 +61,7 @@ const sources = {
     'local-discovery.mjs',
     'setup.mjs',
     'single-instance.mjs',
+    'speech-packs.mjs',
     'speech-worker.mjs',
     'speech-pool.mjs',
     'speech.mjs',

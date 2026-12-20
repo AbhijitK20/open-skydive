@@ -1,5 +1,5 @@
 import { en, t, connectionMessage, probeMessage } from './language.mjs'
-import { phraseMatch, testPhrase } from '../src/voice-test.mjs'
+import { phraseMatch, testPhraseFor } from '../src/voice-test.mjs'
 import { DEFAULT_OPENAI_MODEL } from '../src/openai-models.mjs'
 import { inspectApiKey, providerHost, requiresProviderConfirmation } from '../src/key-detect.mjs'
 import { migrateAskPolicy } from '../src/safety-floor.mjs'
@@ -188,11 +188,27 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
     launchRegion = null
 
   let checkId = 0
-  const phrase = en ? testPhrase.en : testPhrase.zh
-  const phraseHint = en
-    ? `Say “${phrase}”. This local test sends no audio and runs no commands. It stops after 12 seconds.`
-    : `请说「${phrase}」。仅在本机识别，不上传音频，不执行指令，12 秒后自动停止。`
-  const missingPack = t('请先安装离线语音包，再测试短语。')
+  let lastPhraseKey = ''
+  const currentSpeechLanguage = () => caps?.speechLanguage || (en ? 'en' : 'zh')
+  const currentSpeechPack = () => caps?.speechPack || 'zh-en'
+  const currentPhrase = () => testPhraseFor(currentSpeechLanguage(), en)
+  const phraseHint = () => {
+    const lang = currentSpeechLanguage()
+    const phrase = currentPhrase()
+    const seconds = currentSpeechPack() === 'multilingual' ? 15 : 12
+    if (lang === 'auto') {
+      return en
+        ? `Say a short phrase (e.g. “${phrase}”). This local test shows only the recognized text, sends no audio and runs no commands. It stops after ${seconds} seconds.`
+        : `请说一句短语（如「${phrase}」）。仅在本机识别并显示文字，不上传音频，不执行指令，${seconds} 秒后自动停止。`
+    }
+    return en
+      ? `Say “${phrase}”. This local test sends no audio and runs no commands. It stops after ${seconds} seconds.`
+      : `请说「${phrase}」。仅在本机识别，不上传音频，不执行指令，${seconds} 秒后自动停止。`
+  }
+  const missingPack = () =>
+    currentSpeechPack() === 'multilingual'
+      ? t('请先下载或导入多语言离线语音包')
+      : t('请先安装离线语音包，再测试短语。')
   const noSound = t('未检测到声音，请检查静音开关或更换输入设备。')
   const missed = t('没有听到测试短语，请靠近麦克风再说一次。')
 
@@ -206,7 +222,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
     if (test) {
       call('voiceTest', { id, stop: true })
       $('checkPhraseLabel').textContent = t('开始测试')
-      $('phraseResult').textContent = message || phraseHint
+      $('phraseResult').textContent = message || (caps?.voice ? phraseHint() : missingPack())
     } else {
       call('testMic', false)
       $('checkMicLabel').textContent = t('开始检测')
@@ -239,6 +255,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
       if (check !== micCheck) return
       if (!opened) return stopCheck()
       if (check.test) {
+        const phrase = currentPhrase()
         $('phraseResult').textContent = en ? `Say “${phrase}” now.` : `请说「${phrase}」。`
       } else {
         $('micResult').textContent = t('请说几句话，看看音量条是否移动。')
@@ -262,7 +279,13 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
       $('phraseResult').textContent = '… ' + data.text
       return
     }
-    const result = phraseMatch(data.text, phrase) ? t('识别正确，本地语音可用。') : missed
+    const lang = currentSpeechLanguage()
+    const result =
+      lang === 'auto'
+        ? t('已在本机识别，未触发任何操作。')
+        : phraseMatch(data.text, currentPhrase())
+          ? t('识别正确，本地语音可用。')
+          : missed
     stopCheck(en ? `“${data.text}” ${result}` : `「${data.text}」${result}`)
   }
 
@@ -277,7 +300,7 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
     try {
       const allowed = test ? await call('voiceTest', { id: check.id }) : await call('testMic', true)
       if (check !== micCheck) return
-      if (allowed === 'missing') return stopCheck(missingPack)
+      if (allowed === 'missing') return stopCheck(missingPack())
       if (!allowed) return stopCheck(t('请先停止当前的语音或桌面控制'))
       if (!test) return capture(check)
     } catch (error) {
@@ -321,7 +344,8 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
 
   function step(name) {
     stopCheck()
-    $('phraseResult').textContent = caps.voice ? phraseHint : missingPack
+    $('phraseResult').textContent = caps.voice ? phraseHint() : missingPack()
+    lastPhraseKey = `${Boolean(caps.voice)}:${currentSpeechPack()}:${currentSpeechLanguage()}`
     if (compact && name !== 'compact') call('expand')
     compact = name === 'compact'
     document.body.classList.toggle('standby', compact)
@@ -795,8 +819,8 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
         ? en ? 'Uses your Codex plan.' : '使用你的 Codex 账号额度。'
         : en ? 'API fees may apply.' : '可能计费。'
     const shared = en
-      ? `Audio stays local. ${recipient} receives ${axEnabled ? '' : 'partial transcripts, '}commands, recent actions and images of ${launchArea}. ${endpointNote}`
-      : `语音在本机识别。${recipient} 接收${axEnabled ? '' : '转写片段、'}指令、近期操作和${launchArea}截图。${endpointNote}`
+      ? `Microphone audio stays local and is never uploaded. ${recipient} receives ${axEnabled ? 'locally transcribed commands' : 'partial transcripts, transcribed commands'}, recent actions and images of ${launchArea}. ${endpointNote}`
+      : `麦克风音频留在本机，永不外发。${recipient} 接收${axEnabled ? '本机转写后的指令' : '转写片段、本机转写后的指令'}、近期操作和${launchArea}截图。${endpointNote}`
     const controlNote = guideEnabled
       ? en
         ? 'Open Skydive will only draw annotations on screen without clicking or typing.'
@@ -851,19 +875,45 @@ export function createLaunch({ call, connected, settings, practice, micDevice })
     $('launchLocalScan').disabled = busy || localScanning
     $('launchAx').disabled = busy || !canAx
     $('launchAskPolicy').disabled = busy || missingDisplay
-    if ($('checkPhrase').disabled !== !caps.voice) {
-      $('phraseResult').textContent = caps.voice ? phraseHint : missingPack
+    const speechLang = currentSpeechLanguage()
+    const speechPack = currentSpeechPack()
+    if ($('launchSpeechLang').value !== speechLang) $('launchSpeechLang').value = speechLang
+    if ($('launchSpeechPack').value !== speechPack) $('launchSpeechPack').value = speechPack
+    const phraseKey = `${Boolean(caps.voice)}:${speechPack}:${speechLang}`
+    if ($('checkPhrase').disabled !== !caps.voice || (!micCheck && phraseKey !== lastPhraseKey)) {
+      $('phraseResult').textContent = caps.voice ? phraseHint() : missingPack()
       $('checkPhrase').disabled = !caps.voice
+      lastPhraseKey = phraseKey
     }
+    const sizeLabel = speechPack === 'multilingual' ? '198 MB' : '134 MB'
+    $('launchVoiceNote').textContent =
+      speechPack === 'multilingual'
+        ? en
+          ? 'Whisper Base INT8 + Silero VAD (198 MB, MIT) supports bn, hi, zh, en and auto-detect locally. Microphone audio stays local; if you connect a remote model, transcribed text and screenshots go to that authorized model.'
+          : '多语言包使用 Whisper Base INT8 + Silero VAD（198 MB，MIT 许可），支持孟加拉语、印地语、中文、英文与自动识别。麦克风音频留在本机，永不外发；若连接远程模型，转写文字与画面将发给已授权模型。'
+        : en
+          ? 'Default Mandarin & English streaming Zipformer (134 MB). Download from GitHub or import an offline .tar.bz2 archive. Microphone audio stays local.'
+          : '默认中英流式 Zipformer（134 MB）。可从 GitHub 下载或导入离线 .tar.bz2 归档。麦克风音频留在本机，永不外发。'
     if (!voiceState) return
     const loading = voiceState === 'loading'
+    const importing = voiceState === 'importing'
+    const activeTransfer = loading || importing
     const failed = voiceState === 'failed'
-    $('launchVoice').hidden = caps.voice || loading || !caps.canInstallVoice
-    $('launchVoice').textContent = failed ? t('重新下载') : (en ? 'Download' : t('下载语音包')) + ' · 134 MB'
+    $('launchVoice').hidden = caps.voice || activeTransfer || !caps.canInstallVoice
+    $('launchImportVoice').hidden = caps.voice || activeTransfer || !caps.canInstallVoice
+    $('launchVoice').textContent = failed ? t('重新下载') : (en ? 'Download' : t('下载语音包')) + ' · ' + sizeLabel
     $('launchVoice').title = t('从 GitHub 下载，仅用文字可跳过')
     $('launchVoiceState').hidden = !$('launchVoice').hidden && !failed
     $('launchVoiceState').textContent = t(
-      caps.voice ? '已就绪' : loading ? '正在下载并校验语音包…' : failed ? '下载失败' : '请检查语音包路径',
+      caps.voice
+        ? '已就绪'
+        : importing
+          ? '正在导入并校验离线归档…'
+          : loading
+            ? '正在下载并校验语音包…'
+            : failed
+              ? '下载失败'
+              : '请检查语音包路径',
     )
     $('launchVoiceState').dataset.ready = String(!!caps.voice)
   }

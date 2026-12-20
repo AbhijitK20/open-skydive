@@ -47,11 +47,31 @@
         <h1>设置语音</h1>
         <p class="lead">语音在本机识别。只想打字？可以跳过这一步。</p>
         <div id="launchSpeech" class="between">
-          <strong>1 · 离线中英语音</strong>
-          <button id="launchVoice">下载语音包</button>
-          <span id="launchVoiceState" role="status"></span>
+          <strong>1 · 离线语音包</strong>
+          <div class="row voiceActions">
+            <button id="launchVoice" type="button">下载语音包</button>
+            <button id="launchImportVoice" type="button" class="outline">导入离线归档</button>
+            <span id="launchVoiceState" role="status"></span>
+          </div>
         </div>
-        <p class="launchNote">从 GitHub 下载并校验，安装后可离线使用。</p>
+        <div class="setting launchSpeechField" id="launchSpeechLangBox">
+          <label for="launchSpeechLang">识别语言</label>
+          <select id="launchSpeechLang" autocomplete="off">
+            <option value="zh">中文 (zh)</option>
+            <option value="en">English (en)</option>
+            <option value="bn">বাংলা · 孟加拉语 (bn)</option>
+            <option value="hi">हिन्दी · 印地语 (hi)</option>
+            <option value="auto">自动识别 · 多语 (auto)</option>
+          </select>
+        </div>
+        <div class="setting launchSpeechField" id="launchSpeechPackBox">
+          <label for="launchSpeechPack">离线语音引擎</label>
+          <select id="launchSpeechPack" autocomplete="off">
+            <option value="zh-en">中英流式 · Zipformer (134 MB · 默认)</option>
+            <option value="multilingual">多语言离线 · Whisper Base + VAD (198 MB · MIT)</option>
+          </select>
+        </div>
+        <p id="launchVoiceNote" class="launchNote">从 GitHub 下载并校验，安装后可离线使用。麦克风音频留在本机，永不外发。</p>
         <div class="between micCheck">
           <strong>2 · 测试麦克风</strong>
           <button id="checkMic" class="outline"><i data-icon="mic"></i><span id="checkMicLabel">开始检测</span></button>
@@ -284,7 +304,10 @@
       </details>
       <div class="setting" id="voiceBox" hidden>
         <span id="voiceLabel">离线语音</span>
-        <button id="downloadVoice" class="outline">下载语音包</button>
+        <div class="row voiceActions">
+          <button id="downloadVoice" type="button" class="outline">下载语音包</button>
+          <button id="importVoice" type="button" class="outline">导入离线归档</button>
+        </div>
       </div>
       <p id="voiceNote" role="status" hidden></p>
       <details id="liveBox" hidden>
@@ -302,6 +325,20 @@
       </details>
       <details id="advanced">
         <summary>语音与操作选项<span id="advancedMode"></span></summary>
+        <div class="setting" id="speechLangBox" hidden><label for="speechLanguage">识别语言</label>
+          <select id="speechLanguage" autocomplete="off">
+            <option value="zh">中文 (zh)</option>
+            <option value="en">English (en)</option>
+            <option value="bn">বাংলা · 孟加拉语 (bn)</option>
+            <option value="hi">हिन्दी · 印地语 (hi)</option>
+            <option value="auto">自动识别 · 多语 (auto)</option>
+          </select></div>
+        <div class="setting" id="speechPackBox" hidden><label for="speechPack">离线语音引擎</label>
+          <select id="speechPack" autocomplete="off">
+            <option value="zh-en">中英流式 · Zipformer (134 MB · 默认)</option>
+            <option value="multilingual">多语言离线 · Whisper Base + VAD (198 MB · MIT)</option>
+          </select></div>
+        <p id="speechPackNote" hidden></p>
         <div class="setting" id="micDeviceBox" hidden><label for="micDevice">麦克风</label>
           <select id="micDevice"><option value="">系统默认</option></select></div>
         <div class="setting" id="voiceTriggerBox" hidden><label for="voiceTriggerMode">语音触发方式</label>

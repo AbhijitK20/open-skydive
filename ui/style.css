@@ -865,6 +865,7 @@ input[type='checkbox'] {
   color: #b4362d;
 }
 #voiceNote,
+#speechPackNote,
 #updateNote,
 #liveNote,
 #incrementalNote,
@@ -1846,11 +1847,24 @@ body:not(.desktop) #status {
   margin: 8px 1px 16px;
 }
 #launchSpeech {
-  gap: 4px 12px;
+  gap: 6px 12px;
   flex-wrap: wrap;
   border-top: 1px solid var(--line);
   padding: 14px 0 9px;
   font-size: 13px;
+}
+.voiceActions {
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.launchSpeechField {
+  padding: 6px 0;
+  gap: 10px;
+}
+.launchSpeechField select {
+  max-width: 100%;
+  min-width: 0;
 }
 #launchSpeech > span:first-child {
   font-weight: 550;

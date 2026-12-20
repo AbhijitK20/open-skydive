@@ -88,6 +88,9 @@ let acting,
   desktopFromLaunch = false,
   probeVersion = 0,
   voiceState = 'idle',
+  voiceError = '',
+  speechPack = 'zh-en',
+  speechLanguage = en ? 'en' : 'zh',
   speechWarmup = true,
   ttsState = { available: null, enabled: false, headphones: false, speaking: false, engine: null, voices: 0, reason: null },
   updateState = null,
@@ -639,12 +642,12 @@ function notice() {
               recipient +
               ') receives screenshots of ' +
               area +
-              ', instructions and recent actions. Speech is transcribed locally. Failures never fall back to cloud services.'
+              ', locally transcribed instruction text and recent actions. Microphone audio stays local and is never uploaded. Failures never fall back to cloud services.'
           : '本机服务（' +
               recipient +
               '）接收' +
               area +
-              '的截图、指令和近期操作。语音在本机转写。失败时不回退到云端。',
+              '的截图、本机转写后的指令文字和近期操作；麦克风音频留在本机，永不外发。失败时不回退到云端。',
       )
       parts.push(t('请确认该服务在本机推理，服务本身可能转发数据。'))
       if (axEnabled) parts.push(axDisclosure(caps, { modelName: model.model, endpoint: recipient, area }))
@@ -653,10 +656,14 @@ function notice() {
         en
           ? 'Each step sends a screenshot of ' +
               area +
-              ', instructions and recent actions to ' +
+              ', locally transcribed instruction text and recent actions to ' +
               recipient +
-              '. Speech is transcribed locally.'
-          : '每轮会向 ' + recipient + ' 发送' + area + '的截图、指令和近期操作。语音在本机转写。',
+              '. Microphone audio stays local and is never uploaded.'
+          : '每轮会向 ' +
+              recipient +
+              ' 发送' +
+              area +
+              '的截图、本机转写后的指令文字和近期操作；麦克风音频留在本机，永不外发。',
       )
       if (axEnabled) parts.push(axDisclosure(caps, { modelName: model.model, endpoint: recipient, area }))
     }
@@ -1162,20 +1169,41 @@ if (native) {
   native.listen(event)
   caps = await call('boot', en ? 'en' : 'zh')
   speechWarmup = caps.speechWarmup !== false && !caps.speechWarmupDisabledByEnv
+  if (caps.speechPack) speechPack = caps.speechPack
+  if (caps.speechLanguage) speechLanguage = caps.speechLanguage
   if (caps.tts) ttsState = { ...ttsState, ...caps.tts }
   const savedTts = localStorage.getItem('ttsEnabled') === 'on'
   const savedHeadphones = localStorage.getItem('ttsHeadphones') === 'on'
   const savedWarmupOff = localStorage.getItem('speechWarmup') === 'off'
-  if (savedTts || savedHeadphones || savedWarmupOff) {
+  const savedSpeechPack = localStorage.getItem('speechPack')
+  const savedSpeechLang = localStorage.getItem('speechLanguage')
+  const bootSpeechPack = caps.speechPack || 'zh-en'
+  const bootSpeechLang = caps.speechLanguage || (en ? 'en' : 'zh')
+  if (savedSpeechPack === 'zh-en' || savedSpeechPack === 'multilingual') speechPack = savedSpeechPack
+  if (['zh', 'en', 'bn', 'hi', 'auto'].includes(savedSpeechLang)) speechLanguage = savedSpeechLang
+  if (['bn', 'hi', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
+  if (
+    savedTts ||
+    savedHeadphones ||
+    savedWarmupOff ||
+    speechPack !== bootSpeechPack ||
+    speechLanguage !== bootSpeechLang
+  ) {
     speechWarmup = !savedWarmupOff && !caps.speechWarmupDisabledByEnv
     const synced = await call('setSpeechPrefs', {
       speechWarmup,
       ttsEnabled: savedTts,
       ttsHeadphones: savedHeadphones,
+      speechPack,
+      speechLanguage,
       language: en ? 'en' : 'zh',
     })
     if (synced?.tts) ttsState = { ...ttsState, ...synced.tts }
     if (typeof synced?.speechWarmup === 'boolean') speechWarmup = synced.speechWarmup
+    if (typeof synced?.voice === 'boolean') caps.voice = synced.voice
+    if (synced?.speechPack) speechPack = caps.speechPack = synced.speechPack
+    if (synced?.speechLanguage) speechLanguage = caps.speechLanguage = synced.speechLanguage
+    if (Array.isArray(synced?.speechPacks)) caps.speechPacks = synced.speechPacks
   }
   updateState = caps.updater || null
   mcpBridgeState = caps.mcpBridge || null
@@ -1291,6 +1319,25 @@ function resetProbe() {
 }
 
 function refreshSpeechPrefs() {
+  $('speechLangBox').hidden = !native
+  $('speechPackBox').hidden = !native
+  $('speechPackNote').hidden = !native
+  if (native) {
+    $('speechLanguage').value = speechLanguage
+    $('speechPack').value = speechPack
+    const packs = Array.isArray(caps.speechPacks) ? caps.speechPacks : []
+    const zhEnInstalled = packs.find((p) => p.id === 'zh-en')?.installed ?? (speechPack === 'zh-en' && !!caps.voice)
+    const multiInstalled =
+      packs.find((p) => p.id === 'multilingual')?.installed ?? (speechPack === 'multilingual' && !!caps.voice)
+    $('speechPackNote').textContent =
+      speechPack === 'multilingual'
+        ? en
+          ? `Multilingual Whisper Base INT8 + Silero VAD (${multiInstalled ? 'Ready' : 'Not installed · 198 MB, MIT'}). Test phrase and floating bar share language “${speechLanguage}”. Microphone audio stays local.`
+          : `多语言 Whisper Base INT8 + Silero VAD（${multiInstalled ? '已就绪' : '未安装 · 198 MB，MIT'}）。测试短语与悬浮控制栏共用「${speechLanguage}」语言配置，音频仅留本机。`
+        : en
+          ? `Default Zipformer zh-en (${zhEnInstalled ? 'Ready' : 'Not installed · 134 MB'}). Test phrase and floating bar share language “${speechLanguage}”. Switch language to bn, hi or auto to use the multilingual pack.`
+          : `默认中英流式 Zipformer（${zhEnInstalled ? '已就绪' : '未安装 · 134 MB'}）。测试短语与悬浮控制栏共用「${speechLanguage}」语言配置；切换至孟加拉语、印地语或自动识别将启用多语言离线包。`
+  }
   $('speechWarmupBox').hidden = !native || !caps.voice
   $('speechWarmup').disabled = !!caps.speechWarmupDisabledByEnv
   $('speechWarmup').checked = !!speechWarmup && !caps.speechWarmupDisabledByEnv
@@ -1315,27 +1362,41 @@ function refreshSpeechPrefs() {
 }
 
 function refreshVoice() {
+  caps.speechPack = speechPack
+  caps.speechLanguage = speechLanguage
   launch?.refresh(caps, voiceState)
-  const busy = voiceState === 'loading'
+  const busy = voiceState === 'loading' || voiceState === 'importing'
+  const isMulti = speechPack === 'multilingual'
+  const sizeLabel = isMulti ? '198 MB' : '134 MB'
   $('voiceLabel').textContent = caps.voice
     ? en
-      ? 'Offline speech · Ready'
-      : '离线语音 · 已就绪'
+      ? `Offline speech (${isMulti ? 'Multilingual' : 'zh-en'}) · Ready`
+      : `离线语音（${isMulti ? '多语言' : '中英'}）· 已就绪`
     : t('离线语音')
-  $('downloadVoice').hidden = caps.voice || !caps.canInstallVoice
-  $('downloadVoice').disabled = busy
-  $('downloadVoice').textContent = t(voiceState === 'failed' ? '重新下载' : '下载语音包')
+  $('downloadVoice').hidden = $('importVoice').hidden = caps.voice || !caps.canInstallVoice
+  $('downloadVoice').disabled = $('importVoice').disabled = busy
+  $('downloadVoice').textContent =
+    voiceState === 'failed'
+      ? t('重新下载')
+      : (en ? 'Download' : t('下载语音包')) + ' · ' + sizeLabel
+  $('importVoice').textContent = t('导入离线归档')
   const note = $('voiceNote')
   note.dataset.error = voiceState === 'failed' ? 'yes' : 'no'
   note.hidden = $('voiceBox').hidden || (caps.voice && voiceState !== 'ready')
   if (caps.voice) note.textContent = t('关闭设置，点击麦克风开始说话。再次点击波形可停止收音。')
+  else if (voiceState === 'importing') note.textContent = t('正在导入并校验离线归档…')
   else if (busy) note.textContent = t('正在下载并校验语音包…')
-  else if (voiceState === 'failed') note.textContent = t('下载失败，请检查网络或镜像后重试')
+  else if (voiceState === 'failed') note.textContent = voiceError || t('下载失败，请检查网络或镜像后重试')
   else if (!caps.canInstallVoice) note.textContent = t('请检查语音包路径')
+  else if (isMulti)
+    note.textContent = en
+      ? 'Download 198 MB (Whisper Base INT8 + Silero VAD, MIT) from GitHub or import an offline .tar.bz2 archive for Bengali, Hindi, Chinese, English and auto-detect. Microphone audio stays local.'
+      : '从 GitHub 下载 198 MB（Whisper Base INT8 + Silero VAD，MIT 许可）或导入离线 .tar.bz2 归档，在本机识别孟加拉语、印地语、中文、英文与自动语种。音频留在本机，零外发。'
   else
     note.textContent = en
       ? 'Download 134 MB from GitHub to recognize Mandarin and English locally. Typing works without it.'
       : '从 GitHub 下载 134 MB，在本机识别中文和英语。只打字可跳过。'
+  refreshSpeechPrefs()
 }
 
 function refreshModels() {
@@ -2370,48 +2431,106 @@ if (native) {
   window.addEventListener('keyup', (e) => {
     if (pttController.triggerKind() === 'key') void pttController.release('key', e.code)
   })
-  async function syncSpeechPrefs() {
+  async function syncSpeechPrefs({ nextPack, nextLanguage } = {}) {
     speechWarmup = $('speechWarmup').checked && !caps.speechWarmupDisabledByEnv
     const ttsEnabled = $('ttsEnabled').checked
     const ttsHeadphones = ttsEnabled && $('ttsHeadphones').checked
+    if (nextLanguage !== undefined) {
+      speechLanguage = nextLanguage
+      if (['bn', 'hi', 'auto'].includes(speechLanguage)) speechPack = 'multilingual'
+      else if (nextPack === undefined) speechPack = 'zh-en'
+    }
+    if (nextPack !== undefined) {
+      speechPack = nextPack
+      if (speechPack === 'zh-en' && ['bn', 'hi', 'auto'].includes(speechLanguage)) {
+        speechLanguage = en ? 'en' : 'zh'
+      }
+    }
+    if (nextPack !== undefined || nextLanguage !== undefined) {
+      launch?.stopCheck()
+      voiceError = ''
+      voiceState = 'idle'
+    }
     try {
       localStorage.setItem('speechWarmup', speechWarmup ? 'on' : 'off')
       localStorage.setItem('ttsEnabled', ttsEnabled ? 'on' : 'off')
       localStorage.setItem('ttsHeadphones', ttsHeadphones ? 'on' : 'off')
+      localStorage.setItem('speechPack', speechPack)
+      localStorage.setItem('speechLanguage', speechLanguage)
     } catch {}
     try {
       const updated = await call('setSpeechPrefs', {
         speechWarmup,
         ttsEnabled,
         ttsHeadphones,
+        speechPack,
+        speechLanguage,
         language: en ? 'en' : 'zh',
       })
       if (updated?.tts) ttsState = { ...ttsState, ...updated.tts }
       if (typeof updated?.speechWarmup === 'boolean') speechWarmup = updated.speechWarmup
+      if (typeof updated?.voice === 'boolean') caps.voice = updated.voice
+      if (updated?.speechPack) speechPack = caps.speechPack = updated.speechPack
+      if (updated?.speechLanguage) speechLanguage = caps.speechLanguage = updated.speechLanguage
+      if (Array.isArray(updated?.speechPacks)) caps.speechPacks = updated.speechPacks
+      if (typeof updated?.voice === 'boolean') voiceState = caps.voice ? 'ready' : 'idle'
     } catch (e) {
       report(e)
     } finally {
-      refreshSpeechPrefs()
+      refreshVoice()
       refresh()
     }
   }
-  $('speechWarmup').onchange = syncSpeechPrefs
-  $('ttsEnabled').onchange = syncSpeechPrefs
-  $('ttsHeadphones').onchange = syncSpeechPrefs
+  $('speechWarmup').onchange = () => syncSpeechPrefs()
+  $('ttsEnabled').onchange = () => syncSpeechPrefs()
+  $('ttsHeadphones').onchange = () => syncSpeechPrefs()
+  $('speechLanguage').onchange = () => syncSpeechPrefs({ nextLanguage: $('speechLanguage').value })
+  $('launchSpeechLang').onchange = () => syncSpeechPrefs({ nextLanguage: $('launchSpeechLang').value })
+  $('speechPack').onchange = () => syncSpeechPrefs({ nextPack: $('speechPack').value })
+  $('launchSpeechPack').onchange = () => syncSpeechPrefs({ nextPack: $('launchSpeechPack').value })
   $('advanced').ontoggle = () => {
     if ($('advanced').open) refreshMicDevices()
   }
   navigator.mediaDevices?.addEventListener?.('devicechange', refreshMicDevices)
   refreshMicDevices()
   $('launchVoice').onclick = $('downloadVoice').onclick = async () => {
+    voiceError = ''
     voiceState = 'loading'
     refreshVoice()
     $('voiceNote').scrollIntoView({ block: 'nearest' })
     try {
-      const info = await call('installVoice')
+      const info = await call('installVoice', { pack: speechPack })
       caps.voice = info.voice
+      if (info?.speechPack) speechPack = caps.speechPack = info.speechPack
+      if (info?.speechLanguage) speechLanguage = caps.speechLanguage = info.speechLanguage
+      if (Array.isArray(info?.speechPacks)) caps.speechPacks = info.speechPacks
       voiceState = info.voice ? 'ready' : 'failed'
-    } catch {
+    } catch (error) {
+      voiceError = t(error?.message || '下载失败，请检查网络或镜像后重试')
+      voiceState = 'failed'
+    } finally {
+      refreshVoice()
+      refresh()
+      if (settingsOpen && !$('voiceNote').hidden) $('voiceNote').scrollIntoView({ block: 'nearest' })
+    }
+  }
+  $('launchImportVoice').onclick = $('importVoice').onclick = async () => {
+    voiceError = ''
+    voiceState = 'importing'
+    refreshVoice()
+    try {
+      const info = await call('importVoice', { pack: speechPack })
+      if (info?.canceled) {
+        voiceState = caps.voice ? 'ready' : 'idle'
+        return
+      }
+      caps.voice = info.voice
+      if (info?.speechPack) speechPack = caps.speechPack = info.speechPack
+      if (info?.speechLanguage) speechLanguage = caps.speechLanguage = info.speechLanguage
+      if (Array.isArray(info?.speechPacks)) caps.speechPacks = info.speechPacks
+      voiceState = info.voice ? 'ready' : 'failed'
+    } catch (error) {
+      voiceError = t(error?.message || '离线语音归档导入失败，请检查文件后重试')
       voiceState = 'failed'
     } finally {
       refreshVoice()
