@@ -4,7 +4,12 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import {
+  accessSync,
+  constants,
   copyFileSync,
+  linkSync,
+  realpathSync,
+  rmdirSync,
   createReadStream,
   existsSync,
   lstatSync,
@@ -116,7 +121,15 @@ export const SPEECH_PACKS = Object.freeze({
   }),
 })
 
-const KNOWN_PACK_DIR_NAMES = new Set(Object.values(SPEECH_PACKS).map((pack) => pack.modelName))
+// Extracted from the pinned archive. Check sizes on lookup and hashes during
+// packaging so the desktop main thread never hashes a full model on startup.
+export const modelManifest = {
+  'tokens.txt': [58806, 'b818a60878b9aae978cbb8ad594acbd403d76d1af2e31ef4197c84e2dbdba27c'],
+  'encoder.int8.onnx': [155278641, '68633dced8b8891be5b9309496cd939bbeba9188f1c1774957196f11a491aa25'],
+  'decoder.onnx': [11309084, 'a1cbc9eac2d5e3fb6617a218c67ad6daaa7f4e0fd225f08b2c22ab0413c8c257'],
+  'joiner.int8.onnx': [2581422, 'aedb7fa697b2ab43f20499826fff7c997eea7d67db77be97769aeeeb726e63b3'],
+  'bpe.model': [119265, 'f87a38025a5fdd1e4e9591f6a44bb81295097ce0b80df6f4ab9f44e52c64ca5f'],
+}
 
 export const voiceHome = join(homedir(), '.cache', 'open-skydive')
 export const defaultModel = join(voiceHome, modelName)
@@ -171,24 +184,43 @@ export function nonEmptyFile(path) {
   return Boolean(info?.isFile() && info.size > 0)
 }
 
-export function zipformerModelFiles(dir = defaultModel) {
+export function zipformerModelFiles(dir = defaultModel, { pinned = false, followDirectory = false } = {}) {
   if (!dir || typeof dir !== 'string') return
-  const dirInfo = lstatSync(dir, { throwIfNoEntry: false })
-  if (!dirInfo?.isDirectory()) return
-  const names = readdirSync(dir)
-  const files = { tokens: join(dir, 'tokens.txt') }
-  for (const component of ['encoder', 'decoder', 'joiner']) {
-    const match = names.find((s) => s.startsWith(component) && s.endsWith('.onnx'))
-    if (!match) return
-    files[component] = join(dir, match)
+  try {
+    const info = lstatSync(dir, { throwIfNoEntry: false })
+    if (followDirectory && info?.isSymbolicLink()) dir = realpathSync(dir)
+    else if (!info?.isDirectory()) return
+    const names = pinned ? Object.keys(modelManifest) : readdirSync(dir)
+    const files = { tokens: join(dir, 'tokens.txt') }
+    for (const component of ['encoder', 'decoder', 'joiner']) {
+      const match = names.find((s) => s.startsWith(component) && s.endsWith('.onnx'))
+      if (!match) return
+      files[component] = join(dir, match)
+    }
+    const paths = Object.values(files)
+    if (names.includes('bpe.model')) paths.push(join(dir, 'bpe.model'))
+    for (const path of paths) {
+      const file = lstatSync(path, { throwIfNoEntry: false })
+      if (!file?.isFile() || !file.size || (pinned && file.size !== modelManifest[basename(path)][0])) return
+      accessSync(path, constants.R_OK)
+    }
+    return files
+  } catch (error) {
+    // An inaccessible or disappearing candidate must not prevent app boot.
+    if (!error.code) throw error
   }
-  if (!Object.values(files).every(nonEmptyFile)) return
-  if (names.includes('bpe.model') && !nonEmptyFile(join(dir, 'bpe.model'))) return
-  return files
 }
 
 export function whisperModelFiles(dir = defaultMultilingualModel, { vadPath } = {}) {
   if (!dir || typeof dir !== 'string') return
+  try {
+    return findWhisperFiles(dir, vadPath)
+  } catch (error) {
+    if (!error.code) throw error
+  }
+}
+
+function findWhisperFiles(dir, vadPath) {
   const dirInfo = lstatSync(dir, { throwIfNoEntry: false })
   if (!dirInfo?.isDirectory()) return
   const names = readdirSync(dir)
@@ -236,7 +268,7 @@ export function whisperModelFiles(dir = defaultMultilingualModel, { vadPath } = 
 export function packModelFiles(packId = DEFAULT_SPEECH_PACK, dir, options = {}) {
   const pack = getSpeechPack(packId)
   if (pack.engine === 'whisper') return whisperModelFiles(dir ?? defaultMultilingualModel, options)
-  return zipformerModelFiles(dir ?? defaultModel)
+  return zipformerModelFiles(dir ?? defaultModel, options)
 }
 
 export function detectVoiceFiles(dir, options = {}) {
@@ -289,7 +321,7 @@ function resolveUserCacheHome({ env = process.env, home } = {}) {
   return baseHome ? join(baseHome, '.cache', 'open-skydive') : ''
 }
 
-// Strict resolution priority (compatible with 02a-bundled-speech):
+// Strict resolution priority:
 // 1. Explicit SKYDIVE_ASR_DIR override (never silently falls back when misconfigured)
 // 2. User cache (~/.cache/open-skydive/<modelName>) validated by packModelFiles()
 // 3. Bundled voice resource directory (process.resourcesPath/voice/<modelName> or app resources/voice/<modelName>)
@@ -305,14 +337,16 @@ export function resolveVoicePack(packId = DEFAULT_SPEECH_PACK, input = {}) {
         : ''
   const explicit = rawExplicit.trim()
   if (explicit) {
-    const files = packModelFiles(pack.id, explicit)
-    return files ? { pack: pack.id, engine: pack.engine, dir: explicit, source: 'env', files } : null
+    const files =
+      packModelFiles(pack.id, explicit, { pinned: true, followDirectory: true }) ??
+      packModelFiles(pack.id, explicit, { followDirectory: true })
+    return files ? { pack: pack.id, engine: pack.engine, dir: dirname(files.tokens), source: 'env', files } : null
   }
 
   const cacheHome = resolveUserCacheHome({ env, home: opts.home })
   if (cacheHome) {
     const cachedDir = join(cacheHome, pack.modelName)
-    const cachedFiles = packModelFiles(pack.id, cachedDir)
+    const cachedFiles = packModelFiles(pack.id, cachedDir, { pinned: true })
     if (cachedFiles) {
       return { pack: pack.id, engine: pack.engine, dir: cachedDir, source: 'cache', files: cachedFiles }
     }
@@ -323,7 +357,7 @@ export function resolveVoicePack(packId = DEFAULT_SPEECH_PACK, input = {}) {
     appRoot: opts.appRoot,
     modelName: pack.modelName,
   })) {
-    const bundledFiles = packModelFiles(pack.id, bundledDir)
+    const bundledFiles = packModelFiles(pack.id, bundledDir, { pinned: true })
     if (bundledFiles) {
       return {
         pack: pack.id,
@@ -380,7 +414,7 @@ export function listSpeechPacks(input = {}) {
 }
 
 export function resolveSpeechSelection({
-  pack = DEFAULT_SPEECH_PACK,
+  pack,
   language = 'zh',
   packs = {},
 } = {}) {
@@ -391,7 +425,7 @@ export function resolveSpeechSelection({
   let effectivePack = requestedPack
   if (requiresMultilingual) {
     effectivePack = MULTILINGUAL_SPEECH_PACK
-  } else if (!installed(effectivePack)) {
+  } else if (!pack && !installed(effectivePack)) {
     if (installed(DEFAULT_SPEECH_PACK)) effectivePack = DEFAULT_SPEECH_PACK
     else if (installed(MULTILINGUAL_SPEECH_PACK)) effectivePack = MULTILINGUAL_SPEECH_PACK
   }
@@ -618,6 +652,7 @@ async function resolveVerifiedVad({
     file: stagedVad,
     expectedSha256: vadSpec.sha256,
     env: { SKYDIVE_GITHUB_MIRRORS: downloadEnv.SKYDIVE_GITHUB_MIRRORS },
+    maxBytes: MAX_VAD_BYTES,
     fetchImpl,
     log,
     signal,
@@ -625,36 +660,21 @@ async function resolveVerifiedVad({
   return stagedVad
 }
 
-function assertSafeTargetDir(resolvedTarget) {
-  const targetInfo = lstatSync(resolvedTarget, { throwIfNoEntry: false })
-  if (
-    targetInfo?.isDirectory() &&
-    resolvedTarget !== resolve(defaultModel) &&
-    resolvedTarget !== resolve(defaultMultilingualModel) &&
-    !KNOWN_PACK_DIR_NAMES.has(basename(resolvedTarget)) &&
-    readdirSync(resolvedTarget).length > 0
-  ) {
-    throw Error('Refusing to overwrite non-empty directory: ' + resolvedTarget)
-  }
-}
-
-function atomicInstallDirectory(stagedDir, target, temp, swap = renameSync) {
-  const existing = lstatSync(target, { throwIfNoEntry: false })
-  let backup = null
-  if (existing) {
-    backup = join(temp, 'backup-' + basename(target))
-    swap(target, backup)
-  }
+function atomicInstallDirectory(stagedDir, target, backup, swap) {
+  if (!lstatSync(target, { throwIfNoEntry: false })) return swap(stagedDir, target)
+  swap(target, backup)
   try {
     swap(stagedDir, target)
   } catch (error) {
-    if (backup && !lstatSync(target, { throwIfNoEntry: false })) {
-      try {
-        swap(backup, target)
-      } catch {}
+    try {
+      if (lstatSync(target, { throwIfNoEntry: false })) throw error
+      swap(backup, target)
+    } catch (cause) {
+      throw Error('无法恢复旧语音包，备份保留在 ' + backup, { cause })
     }
     throw error
   }
+  rmSync(backup, { recursive: true, force: true })
 }
 
 export async function installSpeechPack({
@@ -682,6 +702,7 @@ export async function installSpeechPack({
   appRoot,
 } = {}) {
   if (signal?.aborted) throw Error('下载已取消')
+  if (!allowVadDownload && !archive) throw Error('--offline-only requires an archive')
 
   let packId = pack === 'auto' ? null : parseSpeechPackId(pack)
   if (pack !== undefined && pack !== 'auto' && !packId) {
@@ -703,6 +724,7 @@ export async function installSpeechPack({
       log('离线语音归档已就绪', dest)
       return { installed: false, pack: spec.id, file: dest }
     }
+    if (info) throw Error('Refusing to overwrite existing file: ' + dest)
     const parent = dirname(dest)
     mkdirSync(parent, { recursive: true })
     const temp = mkdtempSync(join(parent, 'download-'))
@@ -719,8 +741,8 @@ export async function installSpeechPack({
         signal,
       })
       if (signal?.aborted) throw Error('下载已取消')
-      rmSync(dest, { force: true })
-      swap(staged, dest)
+      // Never replace files created while the download was running.
+      linkSync(staged, dest)
       log('离线语音归档下载完成', dest)
       return { installed: true, pack: spec.id, file: dest }
     } finally {
@@ -732,22 +754,28 @@ export async function installSpeechPack({
   const initialTargetParent = target ? dirname(resolve(target)) : resolvedHome
   const verifiedArchivePath = archive ? resolve(archive) : null
 
-  if (target) assertSafeTargetDir(resolve(target))
+  // A caller-supplied directory is never a managed cache, even if its name matches.
+  const managed = target === undefined
+  const targetInfo = managed ? null : lstatSync(resolve(target), { throwIfNoEntry: false })
+  if (targetInfo) {
+    if (!targetInfo.isDirectory()) throw Error('Expected an empty directory: ' + target)
+    if (readdirSync(target).length) throw Error('Refusing to overwrite non-empty directory: ' + target)
+  }
 
   // Pre-check target safety and already-ready fast path when pack is already known.
-  if (packId || !verifiedArchivePath) {
+  if (managed && !verifiedArchivePath && !force) {
     const knownSpec = getSpeechPack(packId ?? DEFAULT_SPEECH_PACK)
     const knownTarget = resolve(target ?? join(resolvedHome, knownSpec.modelName))
     const knownValidate = checkFiles ?? ((dir, opts) => packModelFiles(knownSpec.id, dir, opts))
-    if (!force && !verifiedArchivePath && knownValidate(knownTarget)) {
+    if (knownValidate(knownTarget, { pinned: true })) {
       log('本地语音包已就绪', knownTarget)
       return { installed: false, pack: knownSpec.id, dir: knownTarget }
     }
-    assertSafeTargetDir(knownTarget)
   }
 
   mkdirSync(initialTargetParent, { recursive: true })
   const temp = mkdtempSync(join(initialTargetParent, 'download-'))
+  const backup = join(temp, 'previous-pack')
   try {
     let stagedArchive
     let resolvedPackId = packId
@@ -780,7 +808,6 @@ export async function installSpeechPack({
     const spec = getSpeechPack(resolvedPackId)
     const resolvedTarget = resolve(target ?? join(resolvedHome, spec.modelName))
     const validate = checkFiles ?? ((dir, opts) => packModelFiles(spec.id, dir, opts))
-    assertSafeTargetDir(resolvedTarget)
 
     const downloadEnv = voiceSettings(env, envFile, spec.id)
     if (!stagedArchive) {
@@ -838,17 +865,22 @@ export async function installSpeechPack({
 
     if (stagedVad) {
       const targetVadInPack = join(candidateDir, spec.vad.fileName)
-      if (!nonEmptyFile(targetVadInPack)) copyFileSync(stagedVad, targetVadInPack)
+      copyFileSync(stagedVad, targetVadInPack)
     }
 
     if (!validate(candidateDir)) throw Error('语音包缺少必要文件')
 
     if (signal?.aborted) throw Error('下载已取消')
 
-    atomicInstallDirectory(candidateDir, resolvedTarget, temp, swap)
+    if (managed) atomicInstallDirectory(candidateDir, resolvedTarget, backup, swap)
+    else {
+      // rmdir fails if a caller populated the directory while we waited.
+      if (targetInfo) rmdirSync(resolvedTarget)
+      swap(candidateDir, resolvedTarget)
+    }
 
     // Keep a verified copy of silero_vad.onnx in home for future offline imports.
-    if (stagedVad && !nonEmptyFile(join(resolvedHome, spec.vad.fileName))) {
+    if (managed && stagedVad && !nonEmptyFile(join(resolvedHome, spec.vad.fileName))) {
       try {
         mkdirSync(resolvedHome, { recursive: true })
         const homeVadTmp = join(resolvedHome, `.vad-${process.pid}-${Date.now()}.tmp`)
@@ -860,6 +892,7 @@ export async function installSpeechPack({
     log('语音包安装完成', resolvedTarget)
     return { installed: true, pack: spec.id, dir: resolvedTarget }
   } finally {
-    rmSync(temp, { recursive: true, force: true })
+    // A failed rollback can leave the only working copy in this directory.
+    if (!lstatSync(backup, { throwIfNoEntry: false })) rmSync(temp, { recursive: true, force: true })
   }
 }

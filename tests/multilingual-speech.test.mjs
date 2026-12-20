@@ -8,8 +8,10 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -26,6 +28,7 @@ import {
   detectVoiceFiles,
   installSpeechPack,
   listSpeechPacks,
+  modelManifest,
   modelName,
   normalizeSpeechLanguage,
   packModelFiles,
@@ -58,6 +61,15 @@ function makeZipformerDir(dir, tag = 'v1') {
   writeFileSync(join(dir, 'encoder-epoch-99.int8.onnx'), `enc-${tag}`)
   writeFileSync(join(dir, 'decoder-epoch-99.int8.onnx'), `dec-${tag}`)
   writeFileSync(join(dir, 'joiner-epoch-99.int8.onnx'), `join-${tag}`)
+  return dir
+}
+
+function makePinnedZipformerDir(dir) {
+  mkdirSync(dir, { recursive: true })
+  for (const [file, [size]] of Object.entries(modelManifest)) {
+    writeFileSync(join(dir, file), '')
+    truncateSync(join(dir, file), size)
+  }
   return dir
 }
 
@@ -192,8 +204,7 @@ test('offline .tar.bz2 import, bad SHA-256 rejection, cancellation and rollback 
         swapCalls++
         // First rename moves target -> backup; fail the second rename (staged -> target); allow rollback (backup -> target)
         if (swapCalls === 2) throw Error('simulated rename EBUSY')
-        const fs = process.getBuiltinModule('node:fs')
-        fs.renameSync(from, to)
+        renameSync(from, to)
       },
       log: () => {},
     }),
@@ -238,12 +249,33 @@ test('offline .tar.bz2 import, bad SHA-256 rejection, cancellation and rollback 
   assert.equal(readdirSync(home).some((name) => name.startsWith('download-')), false)
 })
 
+test('a failed install and failed rollback preserve the previous speech pack and report its location', async (t) => {
+  const home = tempDir(t)
+  const target = makeZipformerDir(join(home, modelName), 'working')
+  const archive = join(home, 'replacement.tar.bz2')
+  writeFileSync(archive, 'fixture')
+  let backup
+  await assert.rejects(installSpeechPack({
+    home,
+    archive,
+    expectedSha256: sha256('fixture'),
+    exec: (_cmd, args) => makeZipformerDir(join(args.at(-1), modelName), 'new'),
+    swap(from, to) {
+      if (from !== target) throw Error('EBUSY')
+      backup = to
+      renameSync(from, to)
+    },
+    log() {},
+  }), (error) => Boolean(backup && error.message.includes(backup)))
+  assert.equal(readFileSync(join(backup, 'tokens.txt'), 'utf8'), 'tokens-working\n')
+})
+
 test('resolveVoice / resolveVoiceDir / bundledVoiceDirs preserve 02a priority and detect both packs', (t) => {
   const root = tempDir(t)
   const home = join(root, 'home')
   const resources = join(root, 'resources')
   const explicit = join(root, 'explicit')
-  const bundledZhEn = makeZipformerDir(join(resources, 'voice', modelName), 'bundled')
+  const bundledZhEn = makePinnedZipformerDir(join(resources, 'voice', modelName))
   const cachedMulti = makeWhisperDir(join(home, '.cache', 'open-skydive', WHISPER_BASE_MODEL_NAME), 'cached')
 
   const dirs = bundledVoiceDirs({ resourcesPath: resources, appRoot: join(resources, 'app') })
@@ -256,7 +288,7 @@ test('resolveVoice / resolveVoiceDir / bundledVoiceDirs preserve 02a priority an
   assert.equal(resolveVoiceDir({ env: { HOME: home }, resourcesPath: resources, appRoot: root }), bundledZhEn)
 
   // User cache overrides bundled.
-  const cachedZhEn = makeZipformerDir(join(home, '.cache', 'open-skydive', modelName), 'cache')
+  const cachedZhEn = makePinnedZipformerDir(join(home, '.cache', 'open-skydive', modelName))
   const fromCache = resolveVoice({ env: { HOME: home }, resourcesPath: resources, appRoot: root })
   assert.equal(fromCache?.source, 'cache')
   assert.equal(fromCache?.dir, cachedZhEn)
@@ -296,6 +328,17 @@ test('resolveVoice / resolveVoiceDir / bundledVoiceDirs preserve 02a priority an
   })
 })
 
+test('an explicit choice stays selected until installed, and offline-only never starts a download', async () => {
+  const packs = { 'zh-en': { installed: true }, multilingual: { installed: false } }
+  const choice = resolveSpeechSelection({ pack: 'multilingual', language: 'en', packs })
+  assert.equal(choice.effectivePack, 'multilingual')
+  assert.equal(choice.ready, false)
+  await assert.rejects(installVoice({
+    ...parseVoiceInstallArgs(['--offline-only', '--pack', 'multilingual']),
+    fetchImpl: () => assert.fail('offline-only must not fetch'),
+  }), /requires an archive/)
+})
+
 test('WhisperSpeech segments via Silero VAD, sets token cap, supports auto/bn/hi language switch and drain()', (t) => {
   const dir = makeWhisperDir(join(tempDir(t), WHISPER_BASE_MODEL_NAME))
   const calls = { vadConfigs: [], recConfigs: [], setConfigs: [], streamOptions: [], flushed: 0, resets: 0 }
@@ -313,7 +356,8 @@ test('WhisperSpeech segments via Silero VAD, sets token cap, supports auto/bn/hi
       isEmpty() {
         return segments.length === 0
       }
-      front() {
+      front(enableExternalBuffer) {
+        assert.equal(enableExternalBuffer, false)
         return segments[0]
       }
       pop() {
@@ -662,7 +706,7 @@ test('regression #1 & #4: main.mjs wires canRevealListen, voiceSource, --offline
   assert.equal(/\bmodelFiles\s*\(/.test(mainSrc), false, 'main.mjs must not call removed modelFiles()')
   assert.match(mainSrc, /canRevealListen:\s*\(\)\s*=>\s*Boolean\(activeSpeechConfig\(\)\.ready\s*&&\s*!selecting\)/)
   assert.match(mainSrc, /voiceSource:\s*resolvedVoice\?\.source\s*\|\|\s*null/)
-  assert.match(mainSrc, /importVoice[\s\S]*?'--offline-only'/)
+  assert.match(mainSrc, /args.push\('--archive', archive, '--offline-only'\)/)
   assert.match(mainSrc, /streamingPack\s*=\s*Boolean\(getSpeechPack\(active\.pack\)\.streaming\)/)
 })
 
@@ -873,14 +917,11 @@ test('regression #5: custom non-empty target refusal, same-FS temp parent, 02a C
 
   // 3. parseVoiceInstallArgs 02a parity + --download-only directory rejection and file download.
   assert.deepEqual(parseVoiceInstallArgs(['--target', '/tmp/v', '--archive=a.tar.bz2']), {
-    pack: undefined,
     archive: 'a.tar.bz2',
     target: '/tmp/v',
     downloadOnly: undefined,
-    vadFile: undefined,
-    allowVadDownload: true,
   })
-  assert.deepEqual(parseVoiceInstallArgs(['--download-only', '/tmp/out.tar.bz2']), {
+  assert.deepEqual(parseVoiceInstallArgs(['--pack', 'zh-en', '--download-only', '/tmp/out.tar.bz2']), {
     pack: DEFAULT_SPEECH_PACK,
     archive: undefined,
     target: undefined,
@@ -914,7 +955,7 @@ test('regression #5: custom non-empty target refusal, same-FS temp parent, 02a C
 
   // 4. runDoctor accepts { resourcesPath, appRoot } and reports bundled speech packs.
   const resources = join(root, 'app-resources')
-  makeZipformerDir(join(resources, 'voice', modelName), 'bundled-doc')
+  makePinnedZipformerDir(join(resources, 'voice', modelName))
   const report = await runDoctor({
     platform: 'darwin',
     env: { HOME: join(root, 'empty-home') },
@@ -960,7 +1001,8 @@ test('regression #6: whisperModelFiles prefers FP32 decoder with INT8 encoder, s
       isEmpty() {
         return segments.length === 0
       }
-      front() {
+      front(enableExternalBuffer) {
+        assert.equal(enableExternalBuffer, false)
         return segments[0]
       }
       pop() {

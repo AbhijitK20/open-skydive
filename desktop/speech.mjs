@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+export { modelManifest } from './speech-packs.mjs'
 import { voiceDraft } from './voice-intent.mjs'
 import {
   DEFAULT_SPEECH_PACK,
@@ -78,11 +79,8 @@ export const WHISPER_MAX_WINDOW_SAMPLES = rate * 30
 // already speaking the replacement. Preserve that context for at most
 // five 160 ms strides. A real pause, stop or cancellation always wins.
 export function pendingRepair(text, quietSamples, deferred) {
-  return (
-    quietSamples < rate * endpointSilence('fast') &&
-    deferred < 5 &&
-    /(?:\bactually|\bcorrection|改成|改为|换成|换为|不对)[,，。.!！]?$/iu.test(text)
-  )
+  return quietSamples < rate * endpointSilence('fast') && deferred < 5 &&
+    /(?:\bactually|\bcorrection|\b(?:en realidad|quise decir|perd[oó]n|mejor dicho|correcci[oó]n)|改成|改为|换成|换为|不对)[,，。.!！]?$/iu.test(text)
 }
 
 // Keep one encoder stride of very quiet lead-in, independent of the delay
@@ -269,7 +267,8 @@ export class WhisperSpeech {
 
   #decodeAvailable() {
     while (!this.vad.isEmpty()) {
-      const segment = this.vad.front()
+      // Electron needs V8-owned samples, independent of the popped VAD segment.
+      const segment = this.vad.front(false)
       this.vad.pop()
       const samples = segment?.samples
       if (!samples || samples.length < WHISPER_MIN_SEGMENT_SAMPLES) continue
@@ -315,8 +314,7 @@ export class Speech {
       this.engine = 'whisper'
       return
     }
-    const resolvedDir = dir || resolveVoiceDir({ pack: DEFAULT_SPEECH_PACK })
-    const files = options.files ?? (resolvedDir ? zipformerModelFiles(resolvedDir) : undefined)
+    const files = options.files ?? resolveVoicePack(DEFAULT_SPEECH_PACK, dir || {})?.files
     if (!files) throw Error('缺少本地语音包，请运行 npm run voice:install')
     const { tokens, ...transducer } = files
     const { OnlineRecognizer } = options.sherpa ?? createRequire(import.meta.url)('sherpa-onnx-node')

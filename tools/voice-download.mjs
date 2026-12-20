@@ -27,7 +27,7 @@ export function voiceArchiveUrl(modelName) {
 function secureURL(value, base) {
   const url = URL.parse(value, base)
   if (!url || url.protocol !== 'https:' || url.username || url.password) {
-    throw Error('语音包来源必须是无用户名和密码的 HTTPS 地址')
+    throw new VoiceSourceError('语音包来源必须是无用户名和密码的 HTTPS 地址')
   }
   return url
 }
@@ -56,7 +56,8 @@ export function voiceSources(url, env = process.env) {
   return sources
 }
 
-class TransientFailure extends Error {}
+export class VoiceSourceError extends Error {}
+class TransientFailure extends VoiceSourceError {}
 
 // Validate each Location before following it. Never forward ambient credentials.
 async function fetchArchive(fetchImpl, url, signal, range) {
@@ -77,12 +78,12 @@ async function fetchArchive(fetchImpl, url, signal, range) {
     } catch {}
     if ([301, 302, 303, 307, 308].includes(status)) {
       const location = response.headers.get('location')
-      if (!location || hops >= MAX_REDIRECTS) throw Error('重定向无效或次数过多')
+      if (!location || hops >= MAX_REDIRECTS) throw new VoiceSourceError('重定向无效或次数过多')
       target = secureURL(location, target)
       continue
     }
     if (status === 408 || status === 429 || status >= 500) throw new TransientFailure('HTTP ' + status)
-    throw Error('HTTP ' + status)
+    throw new VoiceSourceError('HTTP ' + status)
   }
 }
 
@@ -217,8 +218,8 @@ async function downloadFile(
     const response = await fetchArchive(fetchImpl, url, controller.signal)
     const total = responseSize(response.headers)
     reader = response.body?.getReader?.()
-    if (!reader) throw Error('响应没有内容')
-    if (total > maxBytes) throw Error(`语音包超过 ${maxMiB} MiB 上限`)
+    if (!reader) throw new VoiceSourceError('响应没有内容')
+    if (total > maxBytes) throw new VoiceSourceError(`语音包超过 ${maxMiB} MiB 上限`)
     handle = await open(file, 'w')
     let loggedAt = Date.now()
     for (;;) {
@@ -231,8 +232,8 @@ async function downloadFile(
       arm()
       if (done) break
       if (!value?.byteLength) continue
-      if (received + value.byteLength > maxBytes) throw Error(`语音包超过 ${maxMiB} MiB 上限`)
-      if (total != null && received + value.byteLength > total) throw Error('响应大小超过预期')
+      if (received + value.byteLength > maxBytes) throw new VoiceSourceError(`语音包超过 ${maxMiB} MiB 上限`)
+      if (total != null && received + value.byteLength > total) throw new VoiceSourceError('响应大小超过预期')
       let offset = 0
       while (offset < value.byteLength) {
         const { bytesWritten } = await handle.write(value, offset, value.byteLength - offset)
@@ -250,12 +251,12 @@ async function downloadFile(
         log(`已下载 ${amount} MB${percent}`)
       }
     }
-    if (total != null && received !== total) throw Error(`下载不完整（${received}/${total}）`)
-    if (hash.digest('hex') !== expectedSha256) throw Error('语音模型校验失败')
+    if (total != null && received !== total) throw new TransientFailure(`下载不完整（${received}/${total}）`)
+    if (hash.digest('hex') !== expectedSha256) throw new VoiceSourceError('语音模型校验失败')
     return received
   } catch (error) {
     if (canceled || signal?.aborted) throw Error('下载已取消')
-    if (stalled) throw new TransientFailure('下载超时')
+    if (stalled && error instanceof TransientFailure) throw new TransientFailure('下载超时')
     throw error
   } finally {
     clearTimeout(timer)
@@ -297,7 +298,7 @@ export async function downloadVoiceArchive({
   })
   if (!ranked.length) {
     const detail = probes.map((probe) => `${probe.label}: ${probe.error?.message ?? '不可用'}`).join('; ')
-    throw Error('无法连接 GitHub 或镜像' + (detail ? `（${detail}）` : ''))
+    throw new VoiceSourceError('无法连接 GitHub 或镜像' + (detail ? `（${detail}）` : ''))
   }
   const options = {
     fetchImpl,
@@ -320,6 +321,7 @@ export async function downloadVoiceArchive({
       } catch (error) {
         await rm(file, { force: true })
         if (signal?.aborted) throw Error('下载已取消')
+        if (!(error instanceof VoiceSourceError)) throw error
         // Try another source immediately if available. Retry transient errors only.
         if (ranked.length === 1 && error instanceof TransientFailure && attempt < 2) {
           await sleep(250 * 2 ** attempt)
@@ -331,5 +333,5 @@ export async function downloadVoiceArchive({
       }
     }
   }
-  throw Error('语音包下载失败: ' + failures.join('; '))
+  throw new VoiceSourceError('语音包下载失败: ' + failures.join('; '))
 }

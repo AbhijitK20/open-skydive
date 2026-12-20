@@ -1,12 +1,11 @@
 // Download only on explicit request. Never extract an unverified model.
-import { existsSync, realpathSync } from 'node:fs'
-import { execFileSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
+import { VoiceSourceError } from './voice-download.mjs'
 import { fileURLToPath } from 'node:url'
 import {
   DEFAULT_SPEECH_PACK,
   installSpeechPack,
   resolveTarCommand,
-  voiceHome,
 } from '../desktop/speech-packs.mjs'
 
 export { resolveTarCommand }
@@ -53,57 +52,15 @@ export function parseVoiceInstallArgs(argv = []) {
   if (downloadOnly && (archive || target)) {
     throw Error('--download-only cannot be combined with --archive or --target')
   }
+  if (!pack && !vadFile && allowVadDownload) return { archive, target, downloadOnly }
   if (!pack && !archive) pack = DEFAULT_SPEECH_PACK
   return { pack, archive, target, downloadOnly, vadFile, allowVadDownload }
 }
 
 export const parseInstallArgs = parseVoiceInstallArgs
 
-export async function installVoice({
-  pack,
-  archive,
-  downloadOnly,
-  vadFile,
-  allowVadDownload = true,
-  force = false,
-  envFile = new URL('../.env', import.meta.url),
-  fetchImpl = fetch,
-  exec = execFileSync,
-  swap,
-  platform = process.platform,
-  env = process.env,
-  exists = existsSync,
-  home = voiceHome,
-  target,
-  expectedSha256,
-  checkFiles,
-  log = console.log,
-  onProgress,
-  signal,
-} = {}) {
-  const result = await installSpeechPack({
-    pack,
-    archive,
-    downloadOnly,
-    vadFile,
-    allowVadDownload,
-    force,
-    envFile,
-    fetchImpl,
-    exec,
-    swap,
-    platform,
-    env,
-    exists,
-    home,
-    target,
-    expectedSha256,
-    checkFiles,
-    log,
-    onProgress,
-    signal,
-  })
-  return result.installed
+export async function installVoice(options) {
+  return (await installSpeechPack(options)).installed
 }
 
 function isMain() {
@@ -116,6 +73,11 @@ function isMain() {
 }
 
 if (isMain()) {
-  const cli = parseVoiceInstallArgs(process.argv.slice(2))
-  await installVoice(cli)
+  try {
+    await installVoice(parseVoiceInstallArgs(process.argv.slice(2)))
+  } catch (error) {
+    if (!(error instanceof VoiceSourceError)) throw error
+    console.error(error.message)
+    process.exitCode = 2 // Source failure, distinct from local installation errors.
+  }
 }
