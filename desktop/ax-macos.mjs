@@ -12,6 +12,10 @@ const AX_ERR_ATTRIBUTE_UNSUPPORTED = -25205
 const AX_ERR_API_DISABLED = -25211
 const AX_ERR_NO_VALUE = -25212
 const CG_ON_SCREEN_NO_DESKTOP = 1 | 16
+const CG_DOCK_WINDOW_LEVEL_KEY = 7
+const CG_CURSOR_WINDOW_LEVEL_KEY = 19
+export const CG_DOCK_WINDOW_LEVEL = 20
+export const CG_CURSOR_WINDOW_LEVEL = 2147483630
 
 const DEFAULT_BUDGET_MS = 150
 const DEFAULT_MAX_DEPTH = 12
@@ -165,12 +169,27 @@ function readRect(api, elem, applyBudget) {
   return { rect: validRect(rect) ? rect : null }
 }
 
+export function classifyMacSystemWindow({
+  layer = 0,
+  owner = '',
+  bundleId = '',
+  dockLevel = CG_DOCK_WINDOW_LEVEL,
+  cursorLevel = CG_CURSOR_WINDOW_LEVEL,
+}) {
+  // macOS Dock keeps a full-screen transparent compositor window at layer 20;
+  // kCGWindowOwnerName is localized (e.g. "程序坞"), so prefer bundleIdentifier.
+  const dockBackdrop = layer === dockLevel && (bundleId === 'com.apple.dock' || owner === 'Dock')
+  // Window Server exposes the hardware cursor sprite at kCGCursorWindowLevel.
+  const cursorWindow = layer === cursorLevel && (!bundleId || owner === 'Window Server')
+  return { dockBackdrop, cursorWindow }
+}
+
 function collectOccluders(onScreen, matched, excludePid) {
   const targetIndex = onScreen.findIndex((w) => w.id === matched.id && w.pid === matched.pid)
   const occluders = []
   for (let i = 0; i < targetIndex; i++) {
     const w = onScreen[i]
-    if (w.pid === excludePid || w.alpha <= 0.05 || w.layer < matched.layer || w.dockBackdrop) continue
+    if (w.pid === excludePid || w.alpha <= 0.05 || w.layer < matched.layer || w.dockBackdrop || w.cursorWindow) continue
     if (w.rect.width >= 2 && w.rect.height >= 2) occluders.push(w.rect)
   }
   return occluders
@@ -232,6 +251,45 @@ export function macAxApi() {
   const dictGet = cf.func('void *CFDictionaryGetValue(void *, void *)')
   const copyWins = cg.func('void *CGWindowListCopyWindowInfo(uint32_t, uint32_t)')
   const rectFromDict = cg.func('bool CGRectMakeWithDictionaryRepresentation(void *, _Out_ void *)')
+  let dockLevel = CG_DOCK_WINDOW_LEVEL
+  let cursorLevel = CG_CURSOR_WINDOW_LEVEL
+  try {
+    const levelForKey = cg.func('int32_t CGWindowLevelForKey(int32_t)')
+    dockLevel = levelForKey(CG_DOCK_WINDOW_LEVEL_KEY)
+    cursorLevel = levelForKey(CG_CURSOR_WINDOW_LEVEL_KEY)
+  } catch {
+    // Keep standard CoreGraphics window level fallbacks.
+  }
+  let bundleIdForPid = () => ''
+  try {
+    koffi.load('/System/Library/Frameworks/AppKit.framework/AppKit')
+    const objc = koffi.load('/usr/lib/libobjc.A.dylib')
+    const poolPush = objc.func('void *objc_autoreleasePoolPush()')
+    const poolPop = objc.func('void objc_autoreleasePoolPop(void *)')
+    const cls = objc.func('void *objc_getClass(const char *)')
+    const sel = objc.func('void *sel_registerName(const char *)')
+    const lookup = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'int'])
+    const objMsg = objc.func('objc_msgSend', 'void *', ['void *', 'void *'])
+    const utf8Msg = objc.func('objc_msgSend', 'str', ['void *', 'void *'])
+    const runningApp = cls('NSRunningApplication')
+    const lookupSel = sel('runningApplicationWithProcessIdentifier:')
+    const bundleSel = sel('bundleIdentifier')
+    const utf8Sel = sel('UTF8String')
+    if (runningApp) {
+      bundleIdForPid = (pid) => {
+        const pool = poolPush()
+        try {
+          const target = lookup(runningApp, lookupSel, pid)
+          const bundle = target && objMsg(target, bundleSel)
+          return bundle ? utf8Msg(bundle, utf8Sel) || '' : ''
+        } finally {
+          poolPop(pool)
+        }
+      }
+    }
+  } catch {
+    bundleIdForPid = () => ''
+  }
 
   const TYPES = {
     str: cf.func('unsigned long CFStringGetTypeID()')(),
@@ -350,6 +408,12 @@ export function macAxApi() {
           'kCGWindowOwnerName',
         ].map(key)
         const windows = []
+        const bundleCache = new Map()
+        const bundleOf = (pid) => {
+          if (!Number.isInteger(pid) || pid <= 0) return ''
+          if (!bundleCache.has(pid)) bundleCache.set(pid, bundleIdForPid(pid))
+          return bundleCache.get(pid)
+        }
         for (let i = 0; i < n; i++) {
           const dict = arrAt(list, i)
           if (!dict) continue
@@ -363,10 +427,23 @@ export function macAxApi() {
           const layer = layerRef ? readNumberRef(layerRef) : 0
           const alpha = alphaRef ? readNumberRef(alphaRef) : 1
           const rect = readRectFromDict(dictGet(dict, kBounds))
-          // macOS Dock keeps a full-screen transparent compositor window at layer 20.
-          const dockBackdrop = layer === 20 && Boolean(ownerRef && readStringRef(ownerRef) === 'Dock')
           if (Number.isInteger(id) && Number.isInteger(pid) && validRect(rect)) {
-            windows.push({ id, pid, layer: layer ?? 0, alpha: alpha ?? 1, rect, ...(dockBackdrop ? { dockBackdrop } : {}) })
+            const resolvedLayer = layer ?? 0
+            let flags = null
+            if (resolvedLayer === dockLevel || resolvedLayer === cursorLevel) {
+              const owner = ownerRef ? readStringRef(ownerRef) : ''
+              const bundleId = bundleOf(pid)
+              flags = classifyMacSystemWindow({ layer: resolvedLayer, owner, bundleId, dockLevel, cursorLevel })
+            }
+            windows.push({
+              id,
+              pid,
+              layer: resolvedLayer,
+              alpha: alpha ?? 1,
+              rect,
+              ...(flags?.dockBackdrop ? { dockBackdrop: true } : {}),
+              ...(flags?.cursorWindow ? { cursorWindow: true } : {}),
+            })
           }
         }
         return windows

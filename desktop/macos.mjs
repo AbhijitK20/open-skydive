@@ -141,6 +141,46 @@ export function createMacKeyStateReader(api) {
   }
 }
 
+const CG_DOCK_WINDOW_LEVEL_KEY = 7
+const CG_CURSOR_WINDOW_LEVEL_KEY = 19
+export const CG_DOCK_WINDOW_LEVEL = 20
+export const CG_CURSOR_WINDOW_LEVEL = 2147483630
+
+const MAC_SYSTEM_CHROME_BUNDLES = new Set([
+  'com.apple.dock',
+  'com.apple.controlcenter',
+  'com.apple.notificationcenterui',
+])
+const MAC_SYSTEM_CHROME_OWNERS = new Set(['Dock', 'Control Center', 'Notification Center'])
+
+export function shouldSkipMacWindow({
+  layer = 0,
+  owner = '',
+  bundleId = '',
+  trial = false,
+  excludeSystemChrome = false,
+  dockLevel = CG_DOCK_WINDOW_LEVEL,
+  cursorLevel = CG_CURSOR_WINDOW_LEVEL,
+}) {
+  if (!trial && layer !== 0) return true
+  if (trial && layer < 0) return true
+  // Window Server renders the hardware cursor sprite at kCGCursorWindowLevel.
+  if (layer === cursorLevel && (!bundleId || owner === 'Window Server')) return true
+  // macOS Dock keeps a full-screen transparent compositor backdrop at layer 20;
+  // kCGWindowOwnerName is localized (e.g. "程序坞"), so prefer bundleIdentifier.
+  const isDock = bundleId === 'com.apple.dock' || owner === 'Dock'
+  if (trial && layer === dockLevel && isDock) return true
+  // Stage Manager creates auxiliary WindowManager overlays around app thumbnails.
+  if (bundleId === 'com.apple.WindowManager' || owner === 'WindowManager') return true
+  if (
+    excludeSystemChrome &&
+    (MAC_SYSTEM_CHROME_BUNDLES.has(bundleId) || MAC_SYSTEM_CHROME_OWNERS.has(owner))
+  ) {
+    return true
+  }
+  return false
+}
+
 function macWorkspace(koffi) {
   koffi.load('/System/Library/Frameworks/AppKit.framework/AppKit')
   const objc = koffi.load('/usr/lib/libobjc.A.dylib')
@@ -193,6 +233,15 @@ function macApi({ systemPreferences }) {
   const counter = cg.func('uint32_t CGEventSourceCounterForEventType(int, uint32_t)')
   const copyWindowInfo = cg.func('void *CGWindowListCopyWindowInfo(uint32_t, uint32_t)')
   const rectFromDict = cg.func('bool CGRectMakeWithDictionaryRepresentation(void *, void *)')
+  let dockLevel = CG_DOCK_WINDOW_LEVEL
+  let cursorLevel = CG_CURSOR_WINDOW_LEVEL
+  try {
+    const levelForKey = cg.func('int32_t CGWindowLevelForKey(int32_t)')
+    dockLevel = levelForKey(CG_DOCK_WINDOW_LEVEL_KEY)
+    cursorLevel = levelForKey(CG_CURSOR_WINDOW_LEVEL_KEY)
+  } catch {
+    // Keep standard CoreGraphics window level fallbacks.
+  }
   const arrayCount = cf.func('long CFArrayGetCount(void *)')
   const arrayValue = cf.func('void *CFArrayGetValueAtIndex(void *, long)')
   const dictValue = cf.func('void *CFDictionaryGetValue(void *, void *)')
@@ -210,6 +259,8 @@ function macApi({ systemPreferences }) {
   const doubleBuf = Buffer.alloc(8)
   const rectBuf = Buffer.alloc(32)
   const strBuf = Buffer.alloc(256)
+  const poolPush = objc.func('void *objc_autoreleasePoolPush()')
+  const poolPop = objc.func('void objc_autoreleasePoolPop(void *)')
   const utf8 = objc.func('objc_msgSend', 'str', ['void *', 'void *'])
   const boolMsg = objc.func('objc_msgSend', 'bool', ['void *', 'void *'])
   const lookup = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'int'])
@@ -217,6 +268,8 @@ function macApi({ systemPreferences }) {
   const runningApp = cls('NSRunningApplication')
   const terminatedSel = sel('isTerminated')
   const lookupSel = sel('runningApplicationWithProcessIdentifier:')
+  const bundleSel = sel('bundleIdentifier')
+  const utf8Sel = sel('UTF8String')
   const unhideSel = sel('unhide')
   const activateSel = sel('activateWithOptions:')
   function emit(event, configure) {
@@ -232,14 +285,27 @@ function macApi({ systemPreferences }) {
     // kCGWindowListOptionOnScreenOnly (1) | kCGWindowListExcludeDesktopElements (16)
     const list = copyWindowInfo(17, 0)
     if (!list) return null
+    const pool = poolPush()
     try {
       const count = arrayCount(list)
+      const bundleCache = new Map()
+      const bundleOf = (ownerPid) => {
+        if (!runningApp || !ownerPid) return ''
+        if (!bundleCache.has(ownerPid)) {
+          const targetApp = lookup(runningApp, lookupSel, ownerPid)
+          const bundle = targetApp && object(targetApp, bundleSel)
+          bundleCache.set(ownerPid, bundle ? utf8(bundle, utf8Sel) || '' : '')
+        }
+        return bundleCache.get(ownerPid)
+      }
       for (let i = 0; i < count; i++) {
         const dict = arrayValue(list, i)
         if (!dict) continue
         const layerRef = kLayer && dictValue(dict, kLayer)
         if (!layerRef || !cfNumber(layerRef, 3, intBuf)) continue
-        if (!trial && intBuf.readInt32LE(0) !== 0) continue
+        const layer = intBuf.readInt32LE(0)
+        if (!trial && layer !== 0) continue
+        if (trial && layer < 0) continue
         const pidRef = kPid && dictValue(dict, kPid)
         if (!pidRef || !cfNumber(pidRef, 3, intBuf)) continue
         const ownerPid = intBuf.readInt32LE(0)
@@ -256,16 +322,14 @@ function macApi({ systemPreferences }) {
         if (pos && (pos.x < x || pos.x >= x + w || pos.y < y || pos.y >= y + h)) continue
         if (area && (x + w <= area.x || x >= area.x + area.width || y + h <= area.y || y >= area.y + area.height)) continue
         const ownerRef = kOwner && dictValue(dict, kOwner)
+        let owner = ''
         if (ownerRef && cfStringChars(ownerRef, strBuf, strBuf.length, utf8Encoding)) {
           const nul = strBuf.indexOf(0)
-          const owner = strBuf.toString('utf8', 0, nul >= 0 ? nul : strBuf.length)
-          if (
-            owner === 'WindowManager' ||
-            (excludeSystemChrome &&
-              (owner === 'Dock' || owner === 'Control Center' || owner === 'Notification Center'))
-          ) {
-            continue
-          }
+          owner = strBuf.toString('utf8', 0, nul >= 0 ? nul : strBuf.length)
+        }
+        const bundleId = bundleOf(ownerPid)
+        if (shouldSkipMacWindow({ layer, owner, bundleId, trial, excludeSystemChrome, dockLevel, cursorLevel })) {
+          continue
         }
         if (trial) {
           const number = kNumber && dictValue(dict, kNumber)
@@ -275,6 +339,7 @@ function macApi({ systemPreferences }) {
       }
       return null
     } finally {
+      poolPop(pool)
       release(list)
     }
   }
