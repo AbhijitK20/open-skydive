@@ -711,6 +711,96 @@ test('webRequest cancels worker/serviceWorker/ping/webSocket resource types and 
   })
 })
 
+test('concurrent did-fail-load and loadURL rejection clear previous settle timer cleanly on abort', async () => {
+  let scheduled = 0
+  let cleared = 0
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  const tracked = new Set()
+  globalThis.setTimeout = (...args) => {
+    const id = realSetTimeout(...args)
+    scheduled++
+    tracked.add(id)
+    return id
+  }
+  globalThis.clearTimeout = (id) => {
+    if (tracked.delete(id)) cleared++
+    return realClearTimeout(id)
+  }
+  try {
+    const mockElectron = {
+      session: {
+        fromPartition() {
+          return {
+            webRequest: {
+              onBeforeRequest() {},
+              onBeforeSendHeaders() {},
+              onBeforeRedirect() {},
+              onHeadersReceived() {},
+            },
+            setPermissionRequestHandler() {},
+            setPermissionCheckHandler() {},
+            on() {},
+            removeListener() {},
+            clearStorageData: async () => {},
+            clearCache: async () => {},
+            clearAuthCache: async () => {},
+            clearHostResolverCache: async () => {},
+          }
+        },
+      },
+      BrowserWindow: class MockWindow {
+        constructor() {
+          this._destroyed = false
+          const listeners = new Map()
+          this.webContents = {
+            setAudioMuted() {},
+            setBackgroundThrottling() {},
+            setWindowOpenHandler() {},
+            on(event, fn) {
+              if (!listeners.has(event)) listeners.set(event, new Set())
+              listeners.get(event).add(fn)
+            },
+            removeListener(event, fn) {
+              listeners.get(event)?.delete(fn)
+            },
+            stop() {},
+            getURL: () => 'https://docs.example.com/search?q=alpha',
+            loadURL: async () => {
+              for (const fn of listeners.get('did-fail-load') || []) {
+                fn({}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://docs.example.com/search?q=alpha', true)
+              }
+              throw Error('ERR_NAME_NOT_RESOLVED')
+            },
+            executeJavaScript: async () => null,
+          }
+        }
+        isDestroyed() {
+          return this._destroyed
+        }
+        destroy() {
+          this._destroyed = true
+        }
+      },
+    }
+    const bg = createBackgroundBrowser(mockElectron, { settleMs: 10 })
+    const ac = new AbortController()
+    const pending = bg.run(
+      { url: 'https://docs.example.com/search?q=alpha', query: 'alpha', timeoutMs: 2000 },
+      ac.signal,
+    )
+    await new Promise((r) => realSetTimeout(r, 5))
+    ac.abort(new DOMException('stopped', 'AbortError'))
+    await assert.rejects(pending, (e) => e?.name === 'AbortError')
+    assert.ok(scheduled >= 3, 'expected timeout + both failure settle timers')
+    assert.equal(tracked.size, 0, 'all scheduled timers including overwritten finishTimer must be cleared on abort')
+    assert.equal(cleared, scheduled)
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    globalThis.clearTimeout = realClearTimeout
+  }
+})
+
 test('isSafeVerifiedSourceUrl enforces https://, rejects credentials and private hosts, and gates loopback HTTP', () => {
   assert.equal(isSafeVerifiedSourceUrl('https://docs.example.com/guide'), true)
   assert.equal(isSafeVerifiedSourceUrl('https://user:pass@docs.example.com/guide'), false)
