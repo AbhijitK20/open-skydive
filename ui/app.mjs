@@ -1669,7 +1669,13 @@ async function listen() {
 async function reply({ id, op, value }) {
   try {
     let result
-    if (op === 'bounds') result = bounds()
+    if (op === 'bounds') {
+      if (value?.hideInk) {
+        $('ink').style.visibility = 'hidden'
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+      }
+      result = bounds()
+    }
     else if (op === 'controls') result = canvasControls()
     else if (op === 'stopLiveAudio') result = liveAudio.stopPlayback(value)
     else if (op === 'perform') {
@@ -1850,8 +1856,13 @@ function event(op, data) {
     }
     case 'walkthroughMark': {
       if (!cfg.desktop && data && ['mark', 'arrow', 'draw', 'clear'].includes(data.name)) {
+        $('ink').style.visibility = ''
         ink($('ink'), data)
       }
+      break
+    }
+    case 'restoreInk': {
+      $('ink').style.visibility = ''
       break
     }
     case 'voicePreview': {

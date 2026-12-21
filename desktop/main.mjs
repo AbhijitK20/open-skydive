@@ -273,13 +273,18 @@ function request(op, value, signal) {
   })
 }
 
-async function image(signal, compact = false) {
+async function image(signal, compact = false, { hideInk = false } = {}) {
   if (control) {
     control.assertDisplay()
     return snapshot(electron, control, win, session.config.region, signal, compact, { overlay: overlayCaptureGuard })
   }
-  const box = await request('bounds', null, signal)
-  const native = await win.webContents.capturePage(box)
+  let native
+  try {
+    const box = await request('bounds', hideInk ? { hideInk: true } : null, signal)
+    native = await win.webContents.capturePage(box)
+  } finally {
+    if (hideInk) send('restoreInk')
+  }
   if (native.isEmpty()) throw Error('练习画布还未准备好')
   const photo = native.getSize().width > 900 ? native.resize({ width: 900 }) : native
   return 'data:image/jpeg;base64,' + photo.toJPEG(76).toString('base64')
@@ -766,7 +771,7 @@ async function planNativeDual(task, scene, native, signal, retried = false) {
 
 const walkthroughEngine = new GuidedWalkthrough({
   async observe(signal) {
-    const frame = await image(signal, true)
+    const frame = await image(signal, true, { hideInk: !control })
     signal.throwIfAborted()
     const hash = digest(frame)
     if (!control) {
