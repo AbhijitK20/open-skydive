@@ -40,6 +40,20 @@ test('parseBackgroundSearchRequest parses Chinese and English commands and rejec
   assert.equal(zhIn.entryUrl, 'https://docs.example.com/')
   assert.equal(zhIn.query, '沙箱隔离')
 
+  const zhUseIn = parseBackgroundSearchRequest('用后台浏览器在 docs.example.com 搜索 release notes')
+  assert.equal(zhUseIn.domain, 'docs.example.com')
+  assert.equal(zhUseIn.entryUrl, 'https://docs.example.com/')
+  assert.equal(zhUseIn.query, 'release notes')
+
+  const zhHelpIn = parseBackgroundSearchRequest('请帮我用后台浏览器在 docs.example.com 查一下 沙箱隔离')
+  assert.equal(zhHelpIn.domain, 'docs.example.com')
+  assert.equal(zhHelpIn.query, '沙箱隔离')
+
+  // Two conflicting hosts in one Chinese request must fail closed.
+  assert.ok(parseBackgroundSearchRequest('在 a.example.com 后台在 b.example.com 搜索 test').error)
+  assert.ok(parseBackgroundSearchRequest('用后台浏览器在 http://example.com 搜索 test').error)
+  assert.ok(parseBackgroundSearchRequest('用后台浏览器在 docs.example.com 搜索').error)
+
   const en = parseBackgroundSearchRequest('background search https://docs.example.com for electron sandbox')
   assert.equal(en.domain, 'docs.example.com')
   assert.equal(en.query, 'electron sandbox')
