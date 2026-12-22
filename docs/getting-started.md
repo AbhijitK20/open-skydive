@@ -87,7 +87,7 @@ Choose **Approval** with a desktop vision model and **Guide only** turned off. A
 | --- | --- |
 | **Ask every time** (`always`) | Prompts for explicit confirmation on every real click, drag, text entry and key press. Disables automatic countdown and grouped approvals. |
 | **Smart (Recommended)** (`smart`) | Runs verified low-risk steps automatically. In Dual, an automatic click needs independent agreement on an unmarked screenshot and a low-risk verdict. Text entry needs its own verdict. A failed check cannot switch the click to Single. |
-| **Turbo (this session only)** (`turbo`) | Single only. For typed requests, Turbo can click Send, press Enter or Shift+Enter and send ordinary single-line messages without asking. It also speeds up editing, navigation and non-sensitive drags. Changing scope, leaving desktop control or restarting clears Turbo. |
+| **Turbo (this session only)** (`turbo`) | Available in Single and in Dual with a fast risk verifier. For typed requests, Turbo can automate editing, navigation, non-sensitive drags and ordinary single-line chat sends. In Dual, each click, key press, text entry or drag needs its own low-risk verdict. Clicks also need an independent location match. To send by click or Enter, the proposed message must match the draft typed during the task. Changing scope, leaving desktop control or restarting clears Turbo. |
 
 Smart and Always ask before sending messages. **All three tiers** ask before sending by voice, sending via a saved workflow (v0.7.0), sending bulk messages or drafts containing secrets, deleting, paying, publishing, granting access, entering terminal commands, interacting with sensitive fields or protected regions, using dangerous shortcuts or entering multiline text.
 
