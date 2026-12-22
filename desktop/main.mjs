@@ -82,7 +82,7 @@ import { LocalTts } from './tts.mjs'
 import { createBridgeController } from './bridge.mjs'
 import { createUpdater, resolveMacBundlePath } from './updater.mjs'
 import { claimSingleInstance, revealWindow } from './single-instance.mjs'
-import { assertScreenUnlocked, createGuideEscape, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
+import { applyPanelBounds, applyStudioBounds, assertScreenUnlocked, createGuideEscape, registerShortcuts, sameWindowUrl, shouldMinimizeOnClose } from './window-policy.mjs'
 import { macScreenLocked } from './macos.mjs'
 import { createMacPermissionRequest } from './mac-permissions.mjs'
 import { createTrayController } from './tray.mjs'
@@ -2148,18 +2148,20 @@ async function chooseRegion(options) {
 function positionPanel(height, display = control?.display ?? screen.getPrimaryDisplay()) {
   const { workArea } = display
   const width = Math.min(510, workArea.width)
-  win.setMinimumSize(300, 60)
-  win.setResizable(false)
   win.setAlwaysOnTop(true, 'floating')
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-  win.setBounds({
-    x: workArea.x + (process.platform === 'darwin'
-      ? Math.round((workArea.width - width) / 2)
-      : Math.max(0, workArea.width - width - 16)),
-    y: workArea.y + 14,
-    width,
-    height: Math.min(height, workArea.height),
-  })
+  applyPanelBounds(
+    win,
+    {
+      x: workArea.x + (process.platform === 'darwin'
+        ? Math.round((workArea.width - width) / 2)
+        : Math.max(0, workArea.width - width - 16)),
+      y: workArea.y + 14,
+      width,
+      height: Math.min(height, workArea.height),
+    },
+    { initial: true },
+  )
 }
 
 function makePanel() {
@@ -2208,14 +2210,16 @@ function makeStudio(surface) {
   const height = Math.min(intro ? 540 : surface === 'tools' ? 390 : 820, area.height)
   win.setAlwaysOnTop(false)
   win.setVisibleOnAllWorkspaces(false)
-  win.setResizable(true)
-  win.setMinimumSize(Math.min(680, width), Math.min(620, height))
-  win.setBounds({
-    x: area.x + Math.round((area.width - width) / 2),
-    y: area.y + Math.round((area.height - height) / 2),
-    width,
-    height,
-  })
+  applyStudioBounds(
+    win,
+    {
+      x: area.x + Math.round((area.width - width) / 2),
+      y: area.y + Math.round((area.height - height) / 2),
+      width,
+      height,
+    },
+    { width: Math.min(680, width), height: Math.min(620, height) },
+  )
 }
 
 async function configure(options, notify = true) {
@@ -2917,7 +2921,7 @@ function register() {
             const bounds = win.getBounds()
             const height = Math.min(area.height, Math.max(82, Math.ceil(data)))
             if (height !== bounds.height) {
-              win.setBounds({
+              applyPanelBounds(win, {
                 ...bounds,
                 height,
                 y: Math.min(bounds.y, area.y + area.height - height),
