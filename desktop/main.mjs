@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { actionRisk, delay, isAxClick, lowRiskClick, observedLabel, ocrTarget, visibleOnly } from '../src/actions.mjs'
-import { assessSafetyFloor } from '../src/safety-floor.mjs'
+import { assessSafetyFloor, canUseTurboSend, isSendAction } from '../src/safety-floor.mjs'
 import { checkReplan, checkRisk, confirmListSelection, createLabelObserver, stepEvidence, decideSpeech, decisionReviewer, expectedEffect, matchObservedLabel, riskReview, routeSpeech } from './dual-brain.mjs'
 import { buildDeciders, configureExecution, developmentDecisions } from './decision-provider.mjs'
 import { DuplexPreview } from './duplex-preview.mjs'
@@ -30,7 +30,7 @@ import electron from 'electron'
 import { viewport } from '../src/viewport.mjs'
 import { createVoiceTest } from '../src/voice-test.mjs'
 import { canvasGoal, canvasGoalMet, paletteNames } from '../src/canvas-state.mjs'
-import { Session, defaults } from '../src/session.mjs'
+import { Session, defaults, justTypedDraft } from '../src/session.mjs'
 import { StalePlan } from '../src/planning-turn.mjs'
 import { snapshot, snapshotWithMeta, visualEvidence, compareEvidence, inspectTarget, isTargetStable, selectionPanels, revalidateAction, targetPadding } from './capture.mjs'
 import {
@@ -996,15 +996,41 @@ const host = {
       scene.state?.focusedTarget ??
       (task.verifiedTarget?.focus != null && task.verifiedTarget.focus === task.focus ? task.verifiedTarget.label : null) ??
       null
-    const localFloor = assessSafetyFloor(a, {
+    const allowTurboSend = canUseTurboSend(
+      task.config,
+      {
+        focus: task.focus,
+        local: task.local,
+        external: task.external,
+        voice: Boolean(task.voice),
+        live: Boolean(task.live),
+        flow: Boolean(task.flow || task.workflow),
+        workflow: Boolean(task.workflow),
+      },
+      { ignoreRisk: true },
+    )
+    const draft = allowTurboSend && a.messageReview ? justTypedDraft(task.history || [], true) : ''
+    const floorCtx = {
       focusName: appName,
       observedLabel: a[observedLabel],
       ocrTarget: a[ocrTarget],
       controlLabel,
-    })
+      allowTurboSend,
+      draft,
+      previousSend: task.previousSend,
+      sensitiveDraft: task.sensitiveDraft,
+      local: task.local,
+      external: task.external,
+      voice: Boolean(task.voice),
+      live: Boolean(task.live),
+      flow: Boolean(task.flow || task.workflow),
+      workflow: Boolean(task.workflow),
+    }
+    const localFloor = assessSafetyFloor(a, floorCtx)
+    const skipPreparedRisk = allowTurboSend && isSendAction(a, floorCtx)
     const risk = localFloor.blocked
       ? 'needs_review'
-      : await (task.reviewer?.preparedRisk?.(a, scene) ??
+      : await ((!skipPreparedRisk && task.reviewer?.preparedRisk?.(a, scene)) ||
           checkRisk(fastDecider, {
             action: a,
             scene,
@@ -1012,6 +1038,8 @@ const host = {
             activity: task.activity,
             focusName: appName,
             control: controlLabel,
+            allowTurboSend,
+            floorCtx,
           }))
     signal.throwIfAborted()
     Object.defineProperty(a, actionRisk, { value: risk, enumerable: false, configurable: true })

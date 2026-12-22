@@ -786,3 +786,196 @@ test('dual-brain batched [click, type] sets task.inputAt after click so assessAc
   ])
   assert.deepEqual(performed.map((a) => a.name), ['click', 'type'])
 })
+
+test('dual-brain Turbo runs verified clicks, doubleClick, rightClick, drag, and ordinary single-line sends while never downgrading on reviewer/risk failure or safety floor', async () => {
+  const send = {
+    name: 'click',
+    x: 910,
+    y: 920,
+    messageReview: { recipient: 'Alex', text: 'Hello' },
+  }
+  // 1. Happy path: Dual + fastDecision + Turbo auto-runs click, doubleClick, rightClick, type, drag, and verified low-risk single-line send, while still running independent spatial cross-check on every click gesture.
+  {
+    const performed = []
+    let crossChecked = 0
+    const rounds = [
+      [{ name: 'click', x: 180, y: 80 }],
+      [{ name: 'doubleClick', x: 220, y: 120 }],
+      [{ name: 'rightClick', x: 260, y: 160 }],
+      [{ name: 'drag', x: 200, y: 300, x2: 420, y2: 300 }],
+      [{ name: 'type', text: 'Hello' }],
+      [send],
+      [{ name: 'done', text: 'Sent' }],
+    ]
+    const session = new Session(
+      {
+        focusToken: () => 'chat',
+        focusName: () => 'Feishu',
+        plan(task) {
+          task.observe({ hash: 'dt-' + task.rounds })
+          task.setReviewer(() => {
+            crossChecked++
+          })
+          return rounds[task.rounds - 1]
+        },
+        assessAction(a) {
+          const out = { ...a }
+          Object.defineProperty(out, actionRisk, { value: 'low', enumerable: false })
+          if (a.name === 'click') out[lowRiskClick] = true
+          return out
+        },
+        revalidatePlan: () => true,
+        recordAction() {},
+        perform: (a) => performed.push(a),
+      },
+      () => {},
+    )
+    session.config = {
+      ...defaults,
+      mode: 'vision',
+      desktop: true,
+      brain: 'dual',
+      fastDecision: true,
+      askPolicy: 'turbo',
+      turbo: true,
+      turboAutoSend: true,
+      quick: false,
+    }
+    await session.submit('Reply Hello to Alex and send')
+    assert.equal(session.state.phase, 'done')
+    assert.deepEqual(
+      performed.map((a) => a.name),
+      ['click', 'doubleClick', 'rightClick', 'drag', 'type', 'click'],
+    )
+    assert.equal(crossChecked, 4, 'click, doubleClick, rightClick, and Send click must all run dual spatial cross-check')
+  }
+
+  // 2. Risk abstention ('unknown') or 'needs_review' in Dual + Turbo MUST still pause for manual review!
+  for (const risk of ['unknown', 'needs_review']) {
+    const performed = []
+    const session = new Session(
+      {
+        focusToken: () => 'chat',
+        focusName: () => 'Feishu',
+        plan(task) {
+          task.observe({ hash: 'dt-risk-' + risk })
+          task.setReviewer(() => {})
+          return [send]
+        },
+        assessAction(a) {
+          const out = { ...a }
+          Object.defineProperty(out, actionRisk, { value: risk, enumerable: false })
+          return out
+        },
+        revalidatePlan: () => true,
+        recordAction() {},
+        perform: (a) => performed.push(a),
+      },
+      () => {},
+    )
+    session.config = {
+      ...defaults,
+      mode: 'vision',
+      desktop: true,
+      brain: 'dual',
+      fastDecision: true,
+      askPolicy: 'turbo',
+      turbo: true,
+      turboAutoSend: true,
+      quick: false,
+    }
+    const work = session.submit('Send Hello to Alex')
+    for (let i = 0; i < 60 && session.state.phase !== 'review'; i++) await new Promise((r) => setTimeout(r, 10))
+    assert.equal(session.state.phase, 'review', `Dual + Turbo must pause when risk=${risk}`)
+    assert.equal(performed.length, 0)
+    session.review(session.state.id, false)
+    await work
+  }
+
+  // 3. Spatial cross-check veto in Dual + Turbo aborts click before execution.
+  {
+    const performed = []
+    const session = new Session(
+      {
+        focusToken: () => 'chat',
+        focusName: () => 'Feishu',
+        plan(task) {
+          task.observe({ hash: 'dt-veto' })
+          task.setReviewer(() => {
+            throw Error('快脑定位与计划不一致，已取消点击')
+          })
+          return [send]
+        },
+        assessAction(a) {
+          const out = { ...a }
+          Object.defineProperty(out, actionRisk, { value: 'low', enumerable: false })
+          out[lowRiskClick] = true
+          return out
+        },
+        perform: (a) => performed.push(a),
+      },
+      () => {},
+    )
+    session.config = {
+      ...defaults,
+      mode: 'vision',
+      desktop: true,
+      brain: 'dual',
+      fastDecision: true,
+      askPolicy: 'turbo',
+      turbo: true,
+      turboAutoSend: true,
+      quick: false,
+    }
+    await session.submit('Send Hello to Alex')
+    assert.equal(session.state.phase, 'error')
+    assert.match(session.state.text, /快脑定位与计划不一致/)
+    assert.deepEqual(performed, [])
+  }
+
+  // 4. checkRisk uses turbo-aware risk prompt when allowTurboSend is true, while still blocking high-risk / multiline / delete actions locally!
+  {
+    const seen = []
+    const decide = async ({ questions }) => {
+      seen.push(questions[0])
+      return [answer('risk', 'low', 0.96)]
+    }
+    const scene = { frame: 'data:image/jpeg;base64,abc', state: {} }
+    const sendRisk = await checkRisk(decide, {
+      action: send,
+      scene,
+      signal: new AbortController().signal,
+      focusName: 'Feishu',
+      control: 'Send',
+      allowTurboSend: true,
+    })
+    assert.equal(sendRisk, 'low')
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0].name, 'risk')
+    assert.match(seen[0].instructions, /Turbo mode/i)
+
+    // Without allowTurboSend, local floor blocks messageReview immediately without calling decide.
+    const smartSendRisk = await checkRisk(decide, {
+      action: send,
+      scene,
+      signal: new AbortController().signal,
+      focusName: 'Feishu',
+      control: 'Send',
+      allowTurboSend: false,
+    })
+    assert.equal(smartSendRisk, 'needs_review')
+    assert.equal(seen.length, 1)
+
+    // Even with allowTurboSend, destructive delete action is still blocked locally!
+    const deleteRisk = await checkRisk(decide, {
+      action: { name: 'click', x: 500, y: 500 },
+      scene,
+      signal: new AbortController().signal,
+      focusName: 'Feishu',
+      control: 'Delete',
+      allowTurboSend: true,
+    })
+    assert.equal(deleteRisk, 'needs_review')
+    assert.equal(seen.length, 1)
+  }
+})

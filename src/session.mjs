@@ -150,7 +150,7 @@ function recentClicks(history) {
 
 // A repeated click needs uninterrupted typing. For safety checks, also inspect
 // fragments separated by cursor movement or scrolling.
-function justTypedDraft(history, includeEdits = false) {
+export function justTypedDraft(history, includeEdits = false) {
   let draft = ''
   for (let i = history.length - 1; i >= 0; i--) {
     const action = history[i]
