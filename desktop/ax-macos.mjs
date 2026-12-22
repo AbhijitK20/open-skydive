@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
+import { classifyMacSystemWindow, macWindowLevels } from './window-policy.mjs'
+
+export { CG_DOCK_WINDOW_LEVEL, CG_CURSOR_WINDOW_LEVEL, classifyMacSystemWindow } from './window-policy.mjs'
 
 const UTF8 = 0x08000100
 const CF_SINT64 = 4
@@ -12,10 +15,6 @@ const AX_ERR_ATTRIBUTE_UNSUPPORTED = -25205
 const AX_ERR_API_DISABLED = -25211
 const AX_ERR_NO_VALUE = -25212
 const CG_ON_SCREEN_NO_DESKTOP = 1 | 16
-const CG_DOCK_WINDOW_LEVEL_KEY = 7
-const CG_CURSOR_WINDOW_LEVEL_KEY = 19
-export const CG_DOCK_WINDOW_LEVEL = 20
-export const CG_CURSOR_WINDOW_LEVEL = 2147483630
 
 const DEFAULT_BUDGET_MS = 150
 const DEFAULT_MAX_DEPTH = 12
@@ -169,21 +168,6 @@ function readRect(api, elem, applyBudget) {
   return { rect: validRect(rect) ? rect : null }
 }
 
-export function classifyMacSystemWindow({
-  layer = 0,
-  owner = '',
-  bundleId = '',
-  dockLevel = CG_DOCK_WINDOW_LEVEL,
-  cursorLevel = CG_CURSOR_WINDOW_LEVEL,
-}) {
-  // macOS Dock keeps a full-screen transparent compositor window at layer 20;
-  // kCGWindowOwnerName is localized (e.g. "程序坞"), so prefer bundleIdentifier.
-  const dockBackdrop = layer === dockLevel && (bundleId === 'com.apple.dock' || owner === 'Dock')
-  // Window Server exposes the hardware cursor sprite at kCGCursorWindowLevel.
-  const cursorWindow = layer === cursorLevel && (!bundleId || owner === 'Window Server')
-  return { dockBackdrop, cursorWindow }
-}
-
 function collectOccluders(onScreen, matched, excludePid) {
   const targetIndex = onScreen.findIndex((w) => w.id === matched.id && w.pid === matched.pid)
   const occluders = []
@@ -251,15 +235,7 @@ export function macAxApi() {
   const dictGet = cf.func('void *CFDictionaryGetValue(void *, void *)')
   const copyWins = cg.func('void *CGWindowListCopyWindowInfo(uint32_t, uint32_t)')
   const rectFromDict = cg.func('bool CGRectMakeWithDictionaryRepresentation(void *, _Out_ void *)')
-  let dockLevel = CG_DOCK_WINDOW_LEVEL
-  let cursorLevel = CG_CURSOR_WINDOW_LEVEL
-  try {
-    const levelForKey = cg.func('int32_t CGWindowLevelForKey(int32_t)')
-    dockLevel = levelForKey(CG_DOCK_WINDOW_LEVEL_KEY)
-    cursorLevel = levelForKey(CG_CURSOR_WINDOW_LEVEL_KEY)
-  } catch {
-    // Keep standard CoreGraphics window level fallbacks.
-  }
+  const { dockLevel, cursorLevel } = macWindowLevels(cg)
   let bundleIdForPid = () => ''
   try {
     koffi.load('/System/Library/Frameworks/AppKit.framework/AppKit')

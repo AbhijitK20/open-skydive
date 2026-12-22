@@ -1,6 +1,8 @@
 import { createRequire } from 'node:module'
 import { delay, keys } from '../src/actions.mjs'
-import { assertScreenUnlocked } from './window-policy.mjs'
+import { assertScreenUnlocked, classifyMacSystemWindow, macWindowLevels } from './window-policy.mjs'
+
+export { CG_DOCK_WINDOW_LEVEL, CG_CURSOR_WINDOW_LEVEL } from './window-policy.mjs'
 
 const codes = {
   a: 0,
@@ -141,11 +143,6 @@ export function createMacKeyStateReader(api) {
   }
 }
 
-const CG_DOCK_WINDOW_LEVEL_KEY = 7
-const CG_CURSOR_WINDOW_LEVEL_KEY = 19
-export const CG_DOCK_WINDOW_LEVEL = 20
-export const CG_CURSOR_WINDOW_LEVEL = 2147483630
-
 const MAC_SYSTEM_CHROME_BUNDLES = new Set([
   'com.apple.dock',
   'com.apple.controlcenter',
@@ -153,32 +150,18 @@ const MAC_SYSTEM_CHROME_BUNDLES = new Set([
 ])
 const MAC_SYSTEM_CHROME_OWNERS = new Set(['Dock', 'Control Center', 'Notification Center'])
 
-export function shouldSkipMacWindow({
-  layer = 0,
-  owner = '',
-  bundleId = '',
-  trial = false,
-  excludeSystemChrome = false,
-  dockLevel = CG_DOCK_WINDOW_LEVEL,
-  cursorLevel = CG_CURSOR_WINDOW_LEVEL,
-}) {
+export function shouldSkipMacWindow(win) {
+  const { layer = 0, owner, bundleId, trial, excludeSystemChrome } = win
   if (!trial && layer !== 0) return true
   if (trial && layer < 0) return true
-  // Window Server renders the hardware cursor sprite at kCGCursorWindowLevel.
-  if (layer === cursorLevel && (!bundleId || owner === 'Window Server')) return true
-  // macOS Dock keeps a full-screen transparent compositor backdrop at layer 20;
-  // kCGWindowOwnerName is localized (e.g. "程序坞"), so prefer bundleIdentifier.
-  const isDock = bundleId === 'com.apple.dock' || owner === 'Dock'
-  if (trial && layer === dockLevel && isDock) return true
-  // Stage Manager creates auxiliary WindowManager overlays around app thumbnails.
-  if (bundleId === 'com.apple.WindowManager' || owner === 'WindowManager') return true
-  if (
-    excludeSystemChrome &&
-    (MAC_SYSTEM_CHROME_BUNDLES.has(bundleId) || MAC_SYSTEM_CHROME_OWNERS.has(owner))
-  ) {
-    return true
+  if (trial) {
+    const { dockBackdrop, cursorWindow } = classifyMacSystemWindow(win)
+    if (dockBackdrop || cursorWindow) return true
   }
-  return false
+  // Stage Manager creates auxiliary WindowManager overlays around app thumbnails.
+  if (bundleId ? bundleId === 'com.apple.WindowManager' : owner === 'WindowManager') return true
+  if (!excludeSystemChrome) return false
+  return bundleId ? MAC_SYSTEM_CHROME_BUNDLES.has(bundleId) : MAC_SYSTEM_CHROME_OWNERS.has(owner)
 }
 
 function macWorkspace(koffi) {
@@ -233,15 +216,7 @@ function macApi({ systemPreferences }) {
   const counter = cg.func('uint32_t CGEventSourceCounterForEventType(int, uint32_t)')
   const copyWindowInfo = cg.func('void *CGWindowListCopyWindowInfo(uint32_t, uint32_t)')
   const rectFromDict = cg.func('bool CGRectMakeWithDictionaryRepresentation(void *, void *)')
-  let dockLevel = CG_DOCK_WINDOW_LEVEL
-  let cursorLevel = CG_CURSOR_WINDOW_LEVEL
-  try {
-    const levelForKey = cg.func('int32_t CGWindowLevelForKey(int32_t)')
-    dockLevel = levelForKey(CG_DOCK_WINDOW_LEVEL_KEY)
-    cursorLevel = levelForKey(CG_CURSOR_WINDOW_LEVEL_KEY)
-  } catch {
-    // Keep standard CoreGraphics window level fallbacks.
-  }
+  const { dockLevel, cursorLevel } = macWindowLevels(cg)
   const arrayCount = cf.func('long CFArrayGetCount(void *)')
   const arrayValue = cf.func('void *CFArrayGetValueAtIndex(void *, long)')
   const dictValue = cf.func('void *CFDictionaryGetValue(void *, void *)')

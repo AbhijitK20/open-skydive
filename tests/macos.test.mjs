@@ -349,6 +349,10 @@ test('shouldSkipMacWindow skips localized Dock backdrop, cursor sprite, and syst
     { layer: 3, owner: 'Spotlight', bundleId: 'com.apple.Spotlight' },
     { layer: 8, owner: 'SecurityAgent', bundleId: 'com.apple.SecurityAgent' },
     { layer: 20, owner: 'FloatingOverlay', bundleId: 'com.example.overlay' },
+    { layer: CG_CURSOR_WINDOW_LEVEL, owner: 'Overlay', bundleId: '' },
+    { layer: CG_CURSOR_WINDOW_LEVEL, owner: 'Window Server', bundleId: 'com.example.overlay' },
+    { layer: CG_DOCK_WINDOW_LEVEL, owner: 'Dock', bundleId: 'com.example.overlay' },
+    { layer: 0, owner: 'WindowManager', bundleId: 'com.example.overlay' },
     { layer: 24, owner: 'Window Server', bundleId: '' },
     { layer: 25, owner: '控制中心', bundleId: 'com.apple.controlcenter' },
     { layer: 101, owner: 'Finder', bundleId: 'com.apple.finder' },
@@ -368,6 +372,9 @@ test('shouldSkipMacWindow skips localized Dock backdrop, cursor sprite, and syst
       true,
       `excludeSystemChrome should skip ${JSON.stringify(chrome)}`,
     )
+  }
+  for (const owner of ['Dock', 'Control Center', 'Notification Center', 'WindowManager']) {
+    assert.equal(shouldSkipMacWindow({ owner, bundleId: 'com.example.overlay', excludeSystemChrome: true }), false)
   }
   assert.equal(
     shouldSkipMacWindow({ layer: 0, owner: 'Safari', bundleId: 'com.apple.Safari', trial: false, excludeSystemChrome: true }),

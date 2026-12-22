@@ -1844,6 +1844,17 @@ test('classifyMacSystemWindow recognizes localized Dock backdrop via bundleId an
   )
 })
 
+test('unknown or conflicting window identities remain occluders at system levels', () => {
+  for (const win of [
+    { layer: CG_CURSOR_WINDOW_LEVEL, owner: '' },
+    { layer: CG_CURSOR_WINDOW_LEVEL, owner: 'Overlay' },
+    { layer: CG_CURSOR_WINDOW_LEVEL, owner: 'Window Server', bundleId: 'com.example.overlay' },
+    { layer: CG_DOCK_WINDOW_LEVEL, owner: 'Dock', bundleId: 'com.example.overlay' },
+  ]) {
+    assert.deepEqual(classifyMacSystemWindow(win), { dockBackdrop: false, cursorWindow: false })
+  }
+})
+
 test('snapshot and hitTest ignore dockBackdrop and cursorWindow so controls and password protection still work', () => {
   const nodes = new Map([
     ['app', { AXRole: 'AXApplication' }],
@@ -1890,7 +1901,8 @@ test('snapshot and hitTest ignore dockBackdrop and cursorWindow so controls and 
   const api = makeFakeApi({ pid: 5000, windows, nodes, hitMap })
   const reader = createMacAxReader(api)
 
-  const snap = reader.snapshot({ pid: 5000, area: { x: 0, y: 0, width: 1728, height: 1080 } })
+  const area = { x: 0, y: 0, width: 1728, height: 1080 }
+  const snap = reader.snapshot({ pid: 5000, area })
   assert.equal(snap.ok, true)
   assert.equal(snap.stats.occluderCount, 0)
   assert.equal(snap.observation.candidates.length, 1)
@@ -1901,9 +1913,18 @@ test('snapshot and hitTest ignore dockBackdrop and cursorWindow so controls and 
   const hit = reader.hitTest({
     binding,
     point: { x: 250, y: 216 },
-    area: { x: 0, y: 0, width: 1728, height: 1080 },
+    area,
   })
   assert.equal(hit.ok, true)
   assert.equal(hit.matched, true)
+
+  // A second window at the cursor level covers the button but not the password field.
+  const overlay = classifyMacSystemWindow({ layer: CG_CURSOR_WINDOW_LEVEL, owner: 'Overlay' })
+  windows.unshift({ ...windows[0], id: 3, pid: 999, ...overlay })
+  const blocked = reader.hitTest({ binding, point: { x: 250, y: 216 }, area })
+  assert.equal(blocked.reason, 'occluded_by_window')
+  const covered = reader.snapshot({ pid: 5000, area })
+  assert.equal(covered.observation.candidates.length, 0)
+  assert.equal(covered.observation.protectedRects.length, 1)
   assert.equal(api.activeRefs, 0)
 })
