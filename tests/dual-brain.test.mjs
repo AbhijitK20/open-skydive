@@ -2,7 +2,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setImmediate as flush } from 'node:timers/promises'
 import { SpeechTurns } from '../desktop/duplex.mjs'
-import { actionEvidence, checkRisk, confirmListSelection, createDecider, decisionQuestion, decisionReviewer, matchObservedLabel, riskReview, routeSpeech, verdict } from '../desktop/dual-brain.mjs'
+import { devNull } from 'node:os'
+import { loadConfig } from '../desktop/config.mjs'
+import { executionSettings } from '../desktop/native-route.mjs'
+import { actionEvidence, checkRisk, confirmListSelection, createActionAssessor, createDecider, decisionQuestion, decisionReviewer, matchObservedLabel, riskReview, routeSpeech, verdict } from '../desktop/dual-brain.mjs'
 import { action, actionRisk, lowRiskClick, observedLabel, sameAction } from '../src/actions.mjs'
 import { Session, defaults } from '../src/session.mjs'
 
@@ -787,195 +790,121 @@ test('dual-brain batched [click, type] sets task.inputAt after click so assessAc
   assert.deepEqual(performed.map((a) => a.name), ['click', 'type'])
 })
 
-test('dual-brain Turbo runs verified clicks, doubleClick, rightClick, drag, and ordinary single-line sends while never downgrading on reviewer/risk failure or safety floor', async () => {
-  const send = {
-    name: 'click',
-    x: 910,
-    y: 920,
-    messageReview: { recipient: 'Alex', text: 'Hello' },
-  }
-  // 1. Happy path: Dual + fastDecision + Turbo auto-runs click, doubleClick, rightClick, type, drag, and verified low-risk single-line send, while still running independent spatial cross-check on every click gesture.
-  {
-    const performed = []
-    let crossChecked = 0
-    const rounds = [
-      [{ name: 'click', x: 180, y: 80 }],
-      [{ name: 'doubleClick', x: 220, y: 120 }],
-      [{ name: 'rightClick', x: 260, y: 160 }],
-      [{ name: 'drag', x: 200, y: 300, x2: 420, y2: 300 }],
-      [{ name: 'type', text: 'Hello' }],
-      [send],
-      [{ name: 'done', text: 'Sent' }],
-    ]
-    const session = new Session(
-      {
-        focusToken: () => 'chat',
-        focusName: () => 'Feishu',
-        plan(task) {
-          task.observe({ hash: 'dt-' + task.rounds })
-          task.setReviewer(() => {
-            crossChecked++
-          })
-          return rounds[task.rounds - 1]
-        },
-        assessAction(a) {
-          const out = { ...a }
-          Object.defineProperty(out, actionRisk, { value: 'low', enumerable: false })
-          if (a.name === 'click') out[lowRiskClick] = true
-          return out
-        },
-        revalidatePlan: () => true,
-        recordAction() {},
-        perform: (a) => performed.push(a),
-      },
-      () => {},
-    )
-    session.config = {
-      ...defaults,
-      mode: 'vision',
-      desktop: true,
-      brain: 'dual',
-      fastDecision: true,
-      askPolicy: 'turbo',
-      turbo: true,
-      turboAutoSend: true,
-      quick: false,
-    }
-    await session.submit('Reply Hello to Alex and send')
-    assert.equal(session.state.phase, 'done')
-    assert.deepEqual(
-      performed.map((a) => a.name),
-      ['click', 'doubleClick', 'rightClick', 'drag', 'type', 'click'],
-    )
-    assert.equal(crossChecked, 4, 'click, doubleClick, rightClick, and Send click must all run dual spatial cross-check')
-  }
+const draft = { name: 'type', text: 'Hello' }
+const messageReview = { recipient: 'Alex', text: draft.text }
+const sendClick = { name: 'click', x: 910, y: 920, messageReview }
+const sendEnter = { name: 'key', key: 'enter', messageReview }
 
-  // 2. Risk abstention ('unknown') or 'needs_review' in Dual + Turbo MUST still pause for manual review!
+async function runDualTurbo(steps, { vote = () => 'low', veto = false, voice = false, label = 'Send' } = {}) {
+  const performed = [], reviews = [], checked = [], requests = []
+  const decide = async ({ input, questions }) => {
+    requests.push({ input, question: questions[0] })
+    return [answer('risk', vote(input.proposed_action))]
+  }
+  const session = new Session({
+    focusToken: () => 'chat',
+    focusName: () => 'Feishu',
+    plan(task) {
+      task.observe({ hash: 'frame-' + task.rounds })
+      const reviewer = (a) => {
+        checked.push(a.name)
+        if (veto) throw Error('快脑定位与计划不一致，已取消点击')
+      }
+      // A speculative click vote must never stand in for a send assessment.
+      reviewer.preparedRisk = (a) => a.messageReview ? 'needs_review' : undefined
+      task.setReviewer(reviewer)
+      return [steps[task.rounds - 1] ?? { name: 'done', text: 'Done' }]
+    },
+    assessAction: createActionAssessor(() => ({
+      decide,
+      provider: 'Test',
+      scene: {
+        frame: 'unmarked',
+        state: { focusedApp: 'Feishu' },
+        labels: [{ x: sendClick.x, y: sendClick.y, text: label }],
+      },
+    })),
+    revalidatePlan: () => true,
+    recordAction() {},
+    perform: (a) => performed.push(a.name),
+  }, (state) => {
+    if (state.phase !== 'review') return
+    reviews.push(state)
+    queueMicrotask(() => session.review(state.id, false))
+  })
+  session.config = executionSettings(
+    { desktop: true, mode: 'vision', brain: 'dual', askPolicy: 'turbo', quick: false },
+    loadConfig(devNull, { OPENAI_API_KEY: 'test' }),
+    false,
+    true,
+  )
+  await session.submit('Reply Hello to Alex and send', { voice })
+  return { performed, reviews, checked, requests, state: session.state }
+}
+
+test('Dual Turbo checks each gesture and uses a fresh risk vote for a matching typed send', async () => {
+  const steps = [click, { name: 'doubleClick', x: 220, y: 120 }, { name: 'rightClick', x: 260, y: 160 }, draft]
+  for (const send of [sendClick, sendEnter]) {
+    const { performed, reviews, checked, requests, state } = await runDualTurbo([...steps, send])
+    assert.equal(state.phase, 'done')
+    assert.deepEqual(performed, ['click', 'doubleClick', 'rightClick', 'type', send.name])
+    assert.deepEqual(reviews, [])
+    const gestures = ['click', 'doubleClick', 'rightClick']
+    assert.deepEqual(checked, send === sendClick ? [...gestures, 'click'] : gestures)
+    assert.equal(requests.length, 5)
+    assert.ok(requests.slice(0, -1).every(({ question }) => !/Turbo mode/i.test(question.instructions)))
+    assert.equal(requests.at(-1).question.name, 'risk')
+    assert.match(requests.at(-1).question.instructions, /Turbo mode/i)
+    assert.doesNotMatch(JSON.stringify(requests), /Hello|Alex/)
+  }
+})
+
+test('Dual Turbo keeps sends local when the draft or target fails the safety checks', async () => {
+  for (const [steps, options] of [
+    [[sendClick]],
+    [[{ ...draft, text: 'Different' }, sendClick]],
+    [[draft, sendEnter], { voice: true }],
+    [[draft, sendClick], { label: 'Delete' }],
+    [[draft, { name: 'click', x: sendClick.x, y: sendClick.y }]],
+    [[draft, { ...sendClick, messageReview: { ...messageReview, recipient: 'All staff' } }]],
+    [[draft, sendEnter, sendClick]],
+  ]) {
+    const { performed, reviews, requests } = await runDualTurbo(steps, options)
+    assert.deepEqual(performed, steps.slice(0, -1).map((a) => a.name))
+    assert.equal(requests.length, performed.length)
+    assert.equal(reviews.length, 1)
+    assert.equal(reviews[0].countdownMs, 0)
+    assert.deepEqual(reviews[0].messageReview, steps.at(-1).messageReview)
+  }
+})
+
+test('Dual Turbo pauses on risk abstention or rejection and cancels a vetoed send', async () => {
   for (const risk of ['unknown', 'needs_review']) {
-    const performed = []
-    const session = new Session(
-      {
-        focusToken: () => 'chat',
-        focusName: () => 'Feishu',
-        plan(task) {
-          task.observe({ hash: 'dt-risk-' + risk })
-          task.setReviewer(() => {})
-          return [send]
-        },
-        assessAction(a) {
-          const out = { ...a }
-          Object.defineProperty(out, actionRisk, { value: risk, enumerable: false })
-          return out
-        },
-        revalidatePlan: () => true,
-        recordAction() {},
-        perform: (a) => performed.push(a),
-      },
-      () => {},
-    )
-    session.config = {
-      ...defaults,
-      mode: 'vision',
-      desktop: true,
-      brain: 'dual',
-      fastDecision: true,
-      askPolicy: 'turbo',
-      turbo: true,
-      turboAutoSend: true,
-      quick: false,
-    }
-    const work = session.submit('Send Hello to Alex')
-    for (let i = 0; i < 60 && session.state.phase !== 'review'; i++) await new Promise((r) => setTimeout(r, 10))
-    assert.equal(session.state.phase, 'review', `Dual + Turbo must pause when risk=${risk}`)
-    assert.equal(performed.length, 0)
-    session.review(session.state.id, false)
-    await work
+    const result = await runDualTurbo([draft, sendClick], { vote: (a) => a.type === 'click' ? risk : 'low' })
+    assert.deepEqual(result.performed, ['type'])
+    assert.equal(result.requests.length, 2)
+    assert.equal(result.reviews.length, 1)
+    assert.deepEqual(result.reviews[0].messageReview, messageReview)
   }
+  const result = await runDualTurbo([draft, sendClick], { veto: true })
+  assert.equal(result.state.phase, 'error')
+  assert.match(result.state.text, /快脑定位与计划不一致/)
+  assert.deepEqual(result.performed, ['type'])
+})
 
-  // 3. Spatial cross-check veto in Dual + Turbo aborts click before execution.
-  {
-    const performed = []
-    const session = new Session(
-      {
-        focusToken: () => 'chat',
-        focusName: () => 'Feishu',
-        plan(task) {
-          task.observe({ hash: 'dt-veto' })
-          task.setReviewer(() => {
-            throw Error('快脑定位与计划不一致，已取消点击')
-          })
-          return [send]
-        },
-        assessAction(a) {
-          const out = { ...a }
-          Object.defineProperty(out, actionRisk, { value: 'low', enumerable: false })
-          out[lowRiskClick] = true
-          return out
-        },
-        perform: (a) => performed.push(a),
-      },
-      () => {},
-    )
-    session.config = {
-      ...defaults,
-      mode: 'vision',
-      desktop: true,
-      brain: 'dual',
-      fastDecision: true,
-      askPolicy: 'turbo',
-      turbo: true,
-      turboAutoSend: true,
-      quick: false,
-    }
-    await session.submit('Send Hello to Alex')
-    assert.equal(session.state.phase, 'error')
-    assert.match(session.state.text, /快脑定位与计划不一致/)
-    assert.deepEqual(performed, [])
-  }
-
-  // 4. checkRisk uses turbo-aware risk prompt when allowTurboSend is true, while still blocking high-risk / multiline / delete actions locally!
-  {
-    const seen = []
-    const decide = async ({ questions }) => {
-      seen.push(questions[0])
-      return [answer('risk', 'low', 0.96)]
-    }
-    const scene = { frame: 'data:image/jpeg;base64,abc', state: {} }
-    const sendRisk = await checkRisk(decide, {
-      action: send,
-      scene,
-      signal: new AbortController().signal,
-      focusName: 'Feishu',
-      control: 'Send',
-      allowTurboSend: true,
+test('Dual Turbo sends both drag endpoints and asks before an unsafe or uncertain drop', async () => {
+  const drag = { name: 'drag', x: 200, y: 300, x2: 420, y2: 300 }
+  for (const risk of ['needs_review', 'unknown']) {
+    const result = await runDualTurbo([drag, { ...drag, x2: 910, y2: 920 }], {
+      vote: (a) => a.drop_point?.[0] === 0.42 ? 'low' : risk,
     })
-    assert.equal(sendRisk, 'low')
-    assert.equal(seen.length, 1)
-    assert.equal(seen[0].name, 'risk')
-    assert.match(seen[0].instructions, /Turbo mode/i)
-
-    // Without allowTurboSend, local floor blocks messageReview immediately without calling decide.
-    const smartSendRisk = await checkRisk(decide, {
-      action: send,
-      scene,
-      signal: new AbortController().signal,
-      focusName: 'Feishu',
-      control: 'Send',
-      allowTurboSend: false,
-    })
-    assert.equal(smartSendRisk, 'needs_review')
-    assert.equal(seen.length, 1)
-
-    // Even with allowTurboSend, destructive delete action is still blocked locally!
-    const deleteRisk = await checkRisk(decide, {
-      action: { name: 'click', x: 500, y: 500 },
-      scene,
-      signal: new AbortController().signal,
-      focusName: 'Feishu',
-      control: 'Delete',
-      allowTurboSend: true,
-    })
-    assert.equal(deleteRisk, 'needs_review')
-    assert.equal(seen.length, 1)
+    const [first, second] = result.requests
+    assert.deepEqual(first.input.proposed_action.point, [0.2, 0.3])
+    assert.deepEqual(first.input.proposed_action.drop_point, [0.42, 0.3])
+    assert.deepEqual(second.input.proposed_action.drop_point, [0.91, 0.92])
+    assert.match(second.question.instructions, /drop_point/)
+    assert.deepEqual(result.performed, ['drag'])
+    assert.equal(result.reviews.length, 1)
+    assert.equal(result.reviews[0].countdownMs, 0)
   }
 })
