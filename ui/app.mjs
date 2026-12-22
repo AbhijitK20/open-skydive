@@ -3028,7 +3028,7 @@ if (native) {
       $('secondModel').hidden =
       $('secondModel').disabled =
         !(provider === 'openai' || (custom && !customChat))
-    const imageTest = ['openai', 'deepseek', 'gemini', 'nvidia'].includes(provider) || customChat
+    const imageTest = ['openai', 'deepseek', 'gemini', 'nvidia', 'proxy'].includes(provider)
     $('testNote').textContent = codex
       ? t('测试会向 OpenAI 发送内置蓝方块图片和固定短文本，可能消耗 ChatGPT / Codex 账号额度。兼容性测试通过只表示能处理测试请求。')
       : imageTest
@@ -3463,7 +3463,7 @@ if (native) {
         if (version !== probeVersion) return
         if (localProvider(input.provider) && code === 'vision') verifiedLocalVersion = version
         result.dataset.error = code === 'text' || code === 'vision' ? 'no' : 'yes'
-        result.textContent = probeMessage(code, input.provider)
+        result.textContent = probeMessage(code, input.provider, input.protocol)
         result.scrollIntoView({ block: 'nearest' })
         return
       }

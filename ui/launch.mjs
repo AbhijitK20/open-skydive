@@ -1930,12 +1930,13 @@ export function createLaunch({ call, connected, settings, practice, micDevice, g
     result.hidden = false
     update()
     try {
-      const code = await call('testConnection', customDraft())
+      const draft = customDraft()
+      const code = await call('testConnection', draft)
       const ok = code === 'vision' || code === 'text'
       result.dataset.error = ok ? 'no' : 'yes'
       result.textContent = ok
         ? t('兼容性测试通过（仅表示能处理测试请求）。确认后即可切换或保存连接。')
-        : probeMessage(code, 'proxy')
+        : probeMessage(code, 'proxy', draft.protocol)
     } catch (e) {
       result.dataset.error = 'yes'
       result.textContent = connectionMessage(e.message)
