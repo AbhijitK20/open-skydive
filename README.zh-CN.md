@@ -30,10 +30,11 @@
 
 选择显示器或框选工作区。可以先试试让 Open Skydive 在浏览器中找到一条笔记，再起草回复。
 
-1. **说话或打字。** `134 MB` Apache-2.0 Sherpa-ONNX Zipformer 语音包在本机离线转写中英文（从 v0.6.3 起内置于正式安装包）。另提供可选 `198 MB` MIT Whisper Base + Silero VAD 多语言离线语音包，支持孟加拉语（`বাংলা`）、印地语（`हिन्दी`）及多语自动识别（`#145`）。打字无需任何语音包。[Gemini Live](#connections) 与可选的 **OpenAI Realtime** 是单独开启的云端实时语音功能。
+1. **说话或打字。** `134 MB` Apache-2.0 Sherpa-ONNX Zipformer 语音包在本机离线转写中英文（从 v0.6.3 起内置于正式安装包）。另提供可选 `198 MB` MIT Whisper Base + Silero VAD 多语言离线语音包，支持孟加拉语（`বাংলা`）、印地语（`हिन्दी`）、波兰语听写（`pl`）及多语自动识别（`#145`）。打字无需任何语音包。[Gemini Live](#connections)、**OpenAI Realtime** 与 [Qwen Live](#qwen-live) 是单独开启的云端实时语音功能。
 2. **查看蓝色指针。** 规划时，透明叠加层上的蓝色指针会标出目标，你仍能使用鼠标。在 macOS、Windows 和 X11 上，点击时会短暂移动系统光标，只有在你未接管时才会归位。支持在真实桌面先零输入预演一次可逆滚动再按需检查控制权限，并支持离线 **控件编号**（`1`–`48`，`CommandOrControl+Shift+G`）与 **只标注，不操作** 多步教学（`#148`）。
 3. **核对目标。** 选择**智能审批**后，经核验的低风险操作可以自动执行。**双脑**模式下，自动点击还需复核方在无标记截图上独立定位到同一目标，并判定为低风险。点击通过后，输入文字仍需单独核验。智能审批和每次询问都会在发送消息前请你确认。单脑模式和已启用快脑风险复核的双脑模式均可为本次会话开启 [Turbo](docs/getting-started.zh-CN.md#approval)，让文字指令自动发送普通单行消息。删除、支付、发布、授权、语音发送及保存工作流中的发送步骤仍强制确认。
 4. **停止或接管。** 按一次 **Esc** 中断任务并停止收音和播报，一秒内按两次 **Esc** 退出桌面控制。开启**移动鼠标即接管**后，规划期间也可以移动鼠标中断任务。另提供默认关闭的**全局按住说话**（macOS / Linux X11 默认 `CommandOrControl+Shift+Space`，Windows 默认 `CommandOrControl+Alt+Space`），不抢当前窗口焦点，按 `Esc`、锁屏、休眠或满 60 秒自动取消。
+5. **暂停后继续。** 实时任务暂停时可以先追问，再根据最新画面确认下一步。在支持的 Windows 输入框中，还可先在本机核对输入进度，确认后只补写缺少的文字。[查看操作步骤](docs/getting-started.zh-CN.md#recovery)。
 
 ## News · 版本动态
 
@@ -81,11 +82,11 @@ irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/insta
 
 ## 连接方式、隐私与操作边界
 
-使用本地语音识别时，麦克风音频留在本机。视觉请求可能包含截图、转写片段、指令和近期操作。开启 **Gemini Live** 后，麦克风音频会实时发往 Google。开启 **OpenAI Realtime** 后，音频会发往 OpenAI。两者都需要单独授权才能共享画面。应用在本机识别密钥前缀，遇到 `sk-` 等多个服务共用的前缀时，会请你在测试前确认接收方。
+使用本地语音识别时，麦克风音频留在本机。视觉请求可能包含截图、转写片段、指令和近期操作。开启 **Gemini Live** 后，麦克风音频会实时发往 Google。开启 **OpenAI Realtime** 后，音频会发往 OpenAI。[Qwen Live](#qwen-live) 会将文字或音频输入和工具结果发往阿里云百炼。三者都需要单独授权才能共享画面。应用在本机识别密钥前缀，遇到 `sk-` 等多个服务共用的前缀时，会请你在测试前确认接收方。
 
 | 连接方式 | 可用范围 | 所需条件 | 截图与音频发往哪里 | 双脑复核与费用说明 |
 | --- | --- | --- | --- | --- |
-| **离线画布 / 本地指令与免 Key 试用** | v0.6.3（内置 134 MB 中英语音包、免 Key 桌面试用、离线控件编号、可选 198 MB 多语言语音包） | 无需密钥（语音留在本机；多语言 `bn`/`hi`/`auto` 按需下载约 198 MB Whisper Base + Silero VAD） | 截图、本地控件读取与音频均留在本机 | 无远端请求；免费 |
+| **离线画布 / 本地指令与免 Key 试用** | v0.6.4（内置 134 MB 中英语音包、免 Key 桌面试用、离线控件编号、可选 198 MB 多语言语音包） | 无需密钥（语音留在本机；多语言 `bn`/`hi`/`pl`/`auto` 按需下载约 198 MB Whisper Base + Silero VAD） | 截图、本地控件读取与音频均留在本机 | 无远端请求；免费 |
 | **OpenAI** | v0.6.2+ | `OPENAI_API_KEY`（默认 `gpt-6.1-terra`；预设 `gpt-6-luna`、`gpt-6.2-sol`，默认 `low` 推理档） | 截图、指令、转写片段与近期操作发往 OpenAI，语音留在本机 | 开启双脑时默认把无标记工作区截图与转写发给 Valen（或自配 `SKYDIVE_DUAL_DECIDER`），API 按量计费 |
 | **OpenAI Realtime** | v0.6.3，默认关闭 | 官方 `OPENAI_API_KEY`（不支持代理网关或 ChatGPT 订阅登录），可选 `OPENAI_REALTIME_MODEL`（默认 `gpt-realtime`）、`OPENAI_REALTIME_VOICE`（默认 `alloy`） | 确认说明后实时麦克风音频发往 `wss://api.openai.com/v1/realtime`；共享画面需单独授权 | 通过 `AudioCoordinator` 与本机麦克风/PTT/TTS 严格互斥；桌面动作遵守审批与安全底线，API 按量计费 |
 | **DeepSeek** | v0.6.2+ | `DEEPSEEK_API_KEY`（默认 `deepseek-flash`） | 截图、指令、转写片段与近期操作发往 DeepSeek，音频留在本机。开启提前定位后，打开麦克风即发送一张截图 | 双脑同上，API 按量计费 |
@@ -118,7 +119,7 @@ irm https://raw.githubusercontent.com/Valen-Team/open-skydive/main/scripts/insta
 - **双脑复核。** 默认由托管的 Valen 4B 接收无标记截图和转写内容。可将 `SKYDIVE_DUAL_DECIDER` 设为 `planner`、`decisions` 或 `jev` 切换复核方。详见[决策服务](docs/performance.md#decision-providers)。
 - **窗口焦点。** 共享范围限制截图和指针目标。点击可能切换焦点，批准键盘输入前请核对焦点窗口。
 - **本机语音。** 预热只加载已安装的识别模型，不打开麦克风。离线语音播报默认关闭。使用外放时，播报期间暂停收音。戴耳机时可开启**耳机模式**，用说话打断播报。
-- **托盘和按住说话。** 两者默认关闭。隐藏到托盘会停止收音、抓屏、播报、Gemini Live 和桌面桥接访问。重新打开后，需再次授权共享画面才能开始新的桌面任务。
+- **托盘和按住说话。** 两者默认关闭。隐藏到托盘会停止收音、抓屏、播报、实时会话 和桌面桥接访问。重新打开后，需再次授权共享画面才能开始新的桌面任务。
 
 [隐私策略](https://valen-team.github.io/zh-Hans/open-skydive/start/models-and-privacy/#privacy-policy) · [图文上手与排障](docs/getting-started.zh-CN.md) · [环境变量清单](.env.example)
 
