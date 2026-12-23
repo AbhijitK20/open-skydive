@@ -14,6 +14,25 @@ import { buildReleaseManifest, releaseAssetNames, renderHomebrewCask } from '../
 const hexSha = (buf) => createHash('sha256').update(buf).digest('hex')
 const runFile = promisify(execFile)
 
+test('release downloads only final installer artifacts and requires the validated Windows checksum', () => {
+  const workflow = readFileSync(join(root, '.github', 'workflows', 'installers.yml'), 'utf8').replaceAll('\r\n', '\n')
+  const publish = workflow.split('\n  release:\n')[1]
+  const sources = [...publish.matchAll(/uses: actions\/download-artifact@[^\n]+\n +with:\n +name: ([^\n]+)\n +path: out\n/g)]
+  assert.equal(sources.length, publish.match(/uses: actions\/download-artifact@/g).length)
+  assert.deepEqual(sources.map(([, name]) => name).sort(), ['linux-installers', 'mac-installers', 'windows-installer'])
+  // The signing input and final artifact contain the same basename.
+  const exe = releaseAssetNames('0.6.4')['win32-x64-exe']
+  const fixtures = {
+    'windows-installer-unsigned': { [exe]: 'unsigned' },
+    'windows-installer': { [exe]: 'signed' },
+  }
+  assert.deepEqual(sources.flatMap(([, name]) => fixtures[name]?.[exe] ?? []), ['signed'])
+  assert.doesNotMatch(publish, /merge-multiple:\s*true/)
+  const manifest = publish.indexOf('node tools/release-manifest.mjs')
+  const checksum = publish.indexOf('test -s "out/Open-Skydive-${version}-windows-x64.exe.sha256"')
+  assert.ok(checksum >= 0 && checksum < manifest)
+})
+
 test('buildReleaseManifest generates latest.json, SHA256SUMS.txt and Homebrew cask and detects tampered sidecars', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'skydive-release-manifest-'))
   try {
