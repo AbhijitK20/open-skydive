@@ -12,11 +12,6 @@ cask "open-skydive" do
 
   app "Open Skydive.app"
 
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/Open Skydive.app"]
-  end
-
   zap trash: [
     "~/Library/Application Support/open-skydive",
     "~/Library/Preferences/org.valenteam.open-skydive.plist",
